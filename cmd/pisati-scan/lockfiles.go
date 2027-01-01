@@ -7,11 +7,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pisati-platform/ci/internal/execx"
+	"github.com/pisati-platform/ci/internal/ocilayout"
 	"github.com/pisati-platform/ci/internal/pnpmlock"
 	"github.com/pisati-platform/ci/internal/scan"
 )
@@ -166,4 +169,29 @@ func publishedLockfiles(ctx context.Context, zstd execx.StreamRunner, g scan.Gry
 	*shipped = append(*shipped, rep.Findings...)
 	*inventory = append(*inventory, rep.Inventory...)
 	return false, nil
+}
+
+// undeclaredLockfile fails on a lockfile that the linux/arch image in the
+// OCI layout at layout holds and that declared, the paths its label names,
+// leaves out: no scan would read it, and the image would pass as if it
+// held none. One in node_modules came with a package, and says nothing of
+// what built the image.
+func undeclaredLockfile(ctx context.Context, zstd execx.StreamRunner, layout, arch string, declared []string) error {
+	im, err := ocilayout.Open(layout, arch)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = im.Close() }() // read-only, so nothing to lose
+	found, err := im.Files(ctx, zstd, func(p string) (int64, bool) {
+		return maxLockfile, path.Base(p) == lockfileName && !slices.Contains(strings.Split(p, "/"), "node_modules")
+	})
+	if err != nil {
+		return err
+	}
+	for _, p := range slices.Sorted(maps.Keys(found)) {
+		if !slices.Contains(declared, p) {
+			return fmt.Errorf("%s holds /%s, which its %s label does not name, so its packages would go unread: name it there", layout, p, lockfileLabel)
+		}
+	}
+	return nil
 }

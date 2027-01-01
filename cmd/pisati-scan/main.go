@@ -117,7 +117,9 @@
 // and CRITICAL findings into the SARIF, in grype's run. Its database is
 // the image's scan's for an image that says ID=dhi; for any other, grype
 // is configured in -cache, and its database updated once. A lockfile in
-// which grype finds no package is refused.
+// which grype finds no package is refused. So is an image that holds a
+// pnpm-lock.yaml outside node_modules which the label does not name, as
+// when the label's own name is misspelt: its packages would go unread.
 //
 // A lockfile's findings join the image's, and are judged as every finding
 // is, but one can block only in the lockfile's runtime packages: those an
@@ -217,6 +219,7 @@
 //	   copy, that cannot be read; a lockfile label, either's, that names
 //	   other than clean absolute paths to pnpm-lock.yaml files, or one
 //	   twice, or a path the image holds no file at, or a symlink; a
+//	   lockfile the layout holds and its label does not name; a
 //	   declared lockfile larger than 64 MiB, not in pnpm's v9 format as the
 //	   scan reads it, or in which grype found no package; an SBOM label
 //	   that names other than clean absolute paths to .cdx.json files, or
@@ -375,6 +378,10 @@ func run(ctx context.Context, args []string, r execx.Runner, zstd execx.StreamRu
 	locks, err := readLockfiles(ctx, zstd, *layout, layoutArch, *layout, lockPaths)
 	if err != nil {
 		complain(stderr, "could not read the lockfiles the image declares, so nothing is scanned: %v", err)
+		return 1
+	}
+	if err = undeclaredLockfile(ctx, zstd, *layout, layoutArch, lockPaths); err != nil {
+		complain(stderr, "nothing is scanned: %v", err)
 		return 1
 	}
 	read, err := locks.runtime()

@@ -640,7 +640,8 @@ func TestRunLockfilesNoFindingsSARIF(t *testing.T) {
 }
 
 // TestRunLockfileRefusals checks that a label the scan cannot follow, a
-// lockfile it does not hold or cannot read, fails before any scanner runs.
+// lockfile it does not hold or cannot read, or a lockfile in the image
+// that no label names, fails before any scanner runs.
 func TestRunLockfileRefusals(t *testing.T) {
 	t.Parallel()
 	lock := string(fixtureLock(t))
@@ -662,6 +663,11 @@ func TestRunLockfileRefusals(t *testing.T) {
 			"unreadable", lockLabel,
 			[]imageFile{{name: lockPath, body: "lockfileVersion: '6.0'\n"}},
 			[]string{"cannot tell the runtime packages of " + lockLabel, "lockfileVersion 6.0"},
+		},
+		{
+			"undeclared", lockLabel,
+			[]imageFile{{name: lockPath, body: lock}, {name: "srv/pnpm-lock.yaml", body: lock}},
+			[]string{"holds /srv/pnpm-lock.yaml", lockfileLabel},
 		},
 	}
 	for _, tt := range tests {
@@ -809,6 +815,20 @@ func TestRunLockfileUnreadable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestUndeclaredLockfile checks that a lockfile in an image with no label
+// at all, as when the label's name is misspelt, is an error, and that one
+// a package in node_modules ships is not.
+func TestUndeclaredLockfile(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{lockPath: true, "app/node_modules/dep/pnpm-lock.yaml": false} {
+		dir := filepath.Join(t.TempDir(), "layout")
+		writeImage(t, dir, dhiRelease, "arm64", map[string]string{lockfileLabel + "s": "/" + name}, imageFile{name: name, body: "x"})
+		if err := undeclaredLockfile(t.Context(), execx.OS{}, dir, "arm64", nil); (err != nil) != want {
+			t.Errorf("undeclaredLockfile() with /%s in the image = %v, want an error: %t", name, err, want)
+		}
 	}
 }
 
