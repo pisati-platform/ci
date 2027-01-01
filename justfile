@@ -39,7 +39,7 @@ presets:
     #!/usr/bin/env bash
     set -euo pipefail
     # The image renovate.yml runs: Renovate moves both in one pull request
-    image=ghcr.io/renovatebot/renovate:45.59.1@sha256:37c3d096c292b6ceae286c3de2b1403cbf759baf3e1e4915ed83fba87286405a
+    image=ghcr.io/renovatebot/renovate:45.60.8@sha256:1b74caa14e7629fc76dc2ee39968b8e7d6a1035498c164a6229b260a0b94e01e
     validate=(docker run --rm --network none -v "$PWD:/w:ro" -w /w)
     "${validate[@]}" "${image}" renovate-config-validator --strict --no-global renovate/default.json renovate.json
     check=("${validate[@]}" --entrypoint node "${image}" renovate/check-managers.js)
