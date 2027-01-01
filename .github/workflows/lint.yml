@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# The lint job every pisati-platform repository calls. It runs the caller's own
+# `just lint`, whose recipes and configurations come from this workflow's
+# commit of pisati-platform/ci, checked out at .ci.
+#
+# A lint may read Docker Hardened Images, as `docker build --check` reads
+# each base's metadata, and dhi.io answers nothing without a login. A
+# caller that passes the input dhi-username and the secret DHI_TOKEN has
+# the job log in first; both are optional, and a caller that passes neither
+# runs as before. A pull request from a fork gets no secrets, so it cannot
+# lint a Containerfile that builds from dhi.io.
+name: lint
+
+on:
+  workflow_call:
+    inputs:
+      dhi-username:
+        description: >-
+          The Docker Hardened Images (dhi.io) username that DHI_TOKEN
+          belongs to. When set, the job logs in to dhi.io with it before
+          just setup
+        type: string
+        default: ''
+    secrets:
+      DHI_TOKEN:
+        description: The access token for dhi-username on dhi.io
+        required: false
+
+permissions: {}
+
+env:
+  # The mise release jdx/mise-action installs. Renovate moves it.
+  # renovate: datasource=github-releases depName=jdx/mise
+  MISE_VERSION: 2026.12.23
+  # mise gives a failed tool download 3 retries, over about 5 seconds. 5
+  # retries wait up to about 35 seconds (200ms, 1s, 4s, then 15s each, with
+  # jitter), enough to outlast a short outage of the download host.
+  MISE_HTTP_RETRIES: "5"
+  # Go's default GOPROXY falls back to the origin only on a 404 or 410; the
+  # `|` also falls back on a timeout or any other proxy error. go.sum and
+  # GOSUMDB still check every module.
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A step's `uses: ./` and a recipe's .ci/ both resolve against the
+      # caller's checkout, so this workflow's own commit goes in there.
+      - name: Check out pisati-platform/ci at this workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci
+          persist-credentials: false
+
+      # Before the pin check, which needs the caller's pinned Go.
+      - id: mise
+        continue-on-error: true
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+
+      # mise trusts a 404 from mise-versions.jdx.dev, which can lag a new
+      # release, and asks GitHub directly only with that host off. The first
+      # try keeps it, since GitHub refuses API lookups for trivy's
+      # organisation.
+      - name: Install the tools again, asking GitHub directly
+        if: steps.mise.outcome == 'failure'
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+        env:
+          MISE_USE_VERSIONS_HOST: "false"
+
+      # `just setup` would otherwise check .ci out again at whatever commit
+      # the caller's workflows pin, and lint with that one. ci's tools build
+      # as ci's own module, since Go maps no ./.ci/ path into a caller's
+      # module, and run from the caller's root, so -dir's default is its.
+      # Skipped where the caller is this workflow's own repository, ci or a
+      # fork or rename of it, which calls it by path and pins nothing.
+      - name: Check the caller pins this commit of pisati-platform/ci
+        if: github.repository != job.workflow_repository
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          go -C .ci build -o "${GITHUB_WORKSPACE}/.ci/bin/" ./cmd/...
+          .ci/bin/pisati-pin -expect "${WORKFLOW_SHA}"
+
+      # dhi.io answers nothing without a login, `docker build --check` reads
+      # each base's metadata from it, and a fork's pull request has no secret.
+      - name: Log in to dhi.io
+        if: inputs.dhi-username != ''
+        env:
+          DHI_USERNAME: ${{ inputs.dhi-username }}
+          DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
+        run: .ci/share/dhi-login.sh docker
+
+      - run: just setup
+      - run: just lint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # A gate only reads. One that writes would pass here on what it had
+      # just mended, and leave the commit as it was.
+      - name: Fail if a gate changed the work tree
+        run: |
+          changed="$(git status --porcelain)"
+          if [ -n "${changed}" ]; then
+            printf 'lint left these files changed or new:\n%s\n' "${changed}" >&2
+            exit 1
+          fi
+
+      - name: Log out of dhi.io
+        if: always() && inputs.dhi-username != ''
+        run: docker logout dhi.io

@@ -1,0 +1,286 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# Self-hosted Renovate for the calling repository and no other, which every
+# pisati-platform repository calls from its own triggers. It authenticates as the
+# pisati-platform org's `pisati-platform-renovate` GitHub App, so its pull requests trigger
+# the caller's CI the way a person's would, and it can move the action pins
+# under .github/workflows, which a GITHUB_TOKEN may not write. The job reads
+# the App's private key from the caller's `renovate` environment, which
+# only main may deploy to, so it runs from main alone. pisati-platform/infra
+# manages that environment, its client ID and key, and the kill switch the
+# caller passes as `automerge`.
+#
+# Docker Hardened Images answer nothing without a login, so Renovate sees
+# no tag or digest of a dhi.io image unless it has credentials. A caller
+# that passes the input dhi-username and the secret DHI_TOKEN gives Renovate
+# a docker host rule for dhi.io. Both or neither: everything below that
+# uses them acts only when both are set, and with one alone Renovate runs
+# as with neither, with no host rule. DHI_TOKEN is a repo secret, and a
+# repo secret reaches this job although it runs in an environment.
+#
+# The commands the allow-list below lets a postUpgradeTask run are the
+# repository's own generators, which run against the dependencies the pull
+# request has just updated. They run inside Renovate's container, which is
+# given no Docker socket, so none of them is root on the runner. They run as
+# the same user as Renovate, though, so one could read what Renovate holds:
+# the App's token, which lasts an hour and reaches this repository alone,
+# and the dhi.io login. The App's private key never enters the container.
+#
+# Once every check on a pull request has passed, and only while `automerge`
+# is true, Renovate merges it through the API with a squash. A squash,
+# because main requires signed commits and GitHub signs the commit a squash
+# makes; it cannot sign a rebase. Where main has a merge queue, that merge is
+# refused and Renovate adds the pull request to the queue instead, every green
+# pull request in one run. The queue tests each on top of the latest main
+# and merges it with the ruleset's squash, which GitHub signs; Renovate
+# rebases a pull request only when it conflicts with main. GitHub's own
+# auto-merge stays off, so the kill switch is the one switch. Renovate keeps
+# no record of a dequeue, so a pull request that failed in the queue is
+# marked red by merge-queue.yml.
+#
+# On a scheduled run, pisati-renovate-retry runs first, with the App
+# token: a pull request whose post-upgrade step or any check run failed, or
+# that failed in the merge queue, which Renovate would otherwise leave as it
+# is, has its rebase checkbox ticked for this run's Renovate to rebuild it,
+# up to 3 times in 7 days, one per scheduled Renovate run (every 6 hours,
+# often later). It builds from ci at this workflow's commit, fetched
+# into .ci without a token, as pisati-ci-checkout fetches it, since
+# pisati-platform/ci is public.
+name: renovate
+
+on:
+  workflow_call:
+    inputs:
+      automerge:
+        description: The kill switch, true only while the caller's automerge variable is `enabled`
+        type: boolean
+        required: true
+      dhi-username:
+        description: >-
+          The Docker Hardened Images (dhi.io) username that DHI_TOKEN
+          belongs to. When it and DHI_TOKEN are both set, Renovate gets a
+          host rule for dhi.io
+        type: string
+        default: ''
+    secrets:
+      RENOVATE_APP_PRIVATE_KEY:
+        description: The pisati-platform-renovate App's private key, the caller's `renovate` environment secret
+        required: true
+      DHI_TOKEN:
+        description: The access token for dhi-username on dhi.io, a repo secret
+        required: false
+
+permissions: {}
+
+env:
+  # The mise release jdx/mise-action installs, for the retry's Go. Renovate
+  # moves it.
+  # renovate: datasource=github-releases depName=jdx/mise
+  MISE_VERSION: 2026.12.23
+  # mise gives a failed tool download 3 retries, over about 5 seconds. 5
+  # retries wait up to about 35 seconds (200ms, 1s, 4s, then 15s each, with
+  # jitter), enough to outlast a short outage of the download host.
+  MISE_HTTP_RETRIES: "5"
+  # Go's default GOPROXY falls back to the origin only on a 404 or 410; the
+  # `|` also falls back on a timeout or any other proxy error. go.sum and
+  # GOSUMDB still check every module.
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  renovate:
+    name: renovate
+    # Renovate rewrites the dashboard on every run, and an App's edits fire
+    # events where a GITHUB_TOKEN's would not. Without the sender check every
+    # run would schedule the next. github.event is the caller's event.
+    if: >-
+      github.event_name != 'issues'
+      || (github.event.issue.title == 'Dependency Dashboard'
+          && github.event.sender.type == 'User')
+    # On the job rather than the workflow. GitHub keeps one pending run per
+    # group and a newer one replaces it, so a run the `if` above skips (the
+    # App's own dashboard edit, every run) would otherwise take that slot and
+    # cancel a useful run waiting in it. A skipped job never joins the group:
+    # on 2026-10-29 the run a dashboard edit started was skipped while a
+    # workflow_run run waited here, and that run went ahead uncancelled.
+    concurrency:
+      group: renovate
+      cancel-in-progress: false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # For the App's key, not a deployment. The environment's branch policy
+    # still holds without one, and a daily run would otherwise bury the
+    # deployment history. A called job that names an environment reads the
+    # caller's: its variables are the calling repository's. Its secrets are
+    # not handed over on their own: the caller must pass the key by name, or
+    # it arrives as an empty string.
+    environment:
+      name: renovate
+      deployment: false
+    # Everything goes through the App token below; the job's own needs
+    # nothing.
+    permissions: {}
+    # The job holds the App token, so mise installs the Go the retry needs
+    # and nothing more: off, nothing installs what the mise step leaves
+    # out.
+    env:
+      MISE_AUTO_INSTALL: "false"
+    steps:
+      # Narrowed to the calling repository and to the permissions Renovate
+      # uses, each named below.
+      - id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-checks: write
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-statuses: write
+          permission-vulnerability-alerts: read
+          permission-workflows: write
+
+      # The retry, on scheduled runs alone, so that the 3 attempts come one
+      # per scheduled run (every 6 hours, often later) rather than with
+      # every merge or finished check. Each of
+      # its steps goes on when it fails, so the retry never holds Renovate
+      # back: a step after Renovate fails the job instead, naming it.
+      # Fetched anonymously, as pisati-ci-checkout and `just ci-checkout`
+      # fetch it: pisati-platform/ci is public. actions/checkout would send the
+      # job's token, which reads nothing here, and the job cannot ask for
+      # contents: read without every calling job granting it, where today
+      # they grant nothing.
+      - id: retry-fetch
+        name: Fetch pisati-platform/ci at this workflow's commit
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          CI_REPOSITORY: ${{ job.workflow_repository }}
+          CI_SHA: ${{ job.workflow_sha }}
+        run: |
+          git init -q .ci
+          git -C .ci fetch -q --depth 1 "https://github.com/${CI_REPOSITORY}" "${CI_SHA}"
+          git -C .ci checkout -q --detach FETCH_HEAD
+
+      - id: retry-go
+        name: Install the retry's Go
+        if: github.event_name == 'schedule' && steps.retry-fetch.outcome == 'success'
+        continue-on-error: true
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          working_directory: .ci
+          install_args: core:go
+
+      - id: retry
+        name: Rebuild failed pull requests
+        if: github.event_name == 'schedule' && steps.retry-go.outcome == 'success'
+        continue-on-error: true
+        # So that GitHub answering slowly leaves Renovate most of the job's time
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: go -C .ci run ./cmd/pisati-renovate-retry
+
+      # Renovate clones the repository through the token and reads
+      # renovate.json from the default branch: the one checkout, ci's, is
+      # for the retry.
+      - uses: renovatebot/github-action@6207c0d561960041bfbfef7521f6603c895b286a # v48.0.4
+        with:
+          token: ${{ steps.token.outputs.token }}
+          # The action's own default is the floating major tag. Renovate's
+          # github-actions manager reads a tag and digest from this input and
+          # moves both, so the bot updates itself through a pull request like
+          # everything else. renovate-version would not do: the manager takes
+          # all of its value, digest included, as the version. With a tag in
+          # the image, the action ignores that input.
+          renovate-image: ghcr.io/renovatebot/renovate:45.59.1@sha256:37c3d096c292b6ceae286c3de2b1403cbf759baf3e1e4915ed83fba87286405a
+        env:
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_ONBOARDING: 'false'
+          RENOVATE_REQUIRE_CONFIG: required
+          # Commits go through the API, which GitHub signs as the App.
+          RENOVATE_PLATFORM_COMMIT: enabled
+          # The kill switch, failing closed: Renovate merges only while
+          # `automerge` is true. False forces automerge off, over
+          # renovate.json and every packageRule. It acts from the next run
+          # and cannot recall a merge already made.
+          RENOVATE_FORCE: ${{ case(inputs.automerge, '', '{"automerge":false}') }}
+          # dhi.io answers nothing without a login. Renovate parses this as
+          # JSON, so without credentials it is [], no rules, where an empty
+          # string would fail the parse. toJSON quotes the username and the
+          # token, so a quote or a backslash in either stays inside its string.
+          RENOVATE_HOST_RULES: ${{ inputs.dhi-username != '' && secrets.DHI_TOKEN != '' && format('[{{"matchHost":"dhi.io","hostType":"docker","username":{0},"password":{1}}}]', toJSON(inputs.dhi-username), toJSON(secrets.DHI_TOKEN)) || '[]' }}
+          # The only commands a repository's postUpgradeTasks may run. They
+          # regenerate committed code in the pull request that bumps what it
+          # is generated from, so the files stay in step with the bump. Each
+          # pattern is one exact command, anchored at both ends, and nothing
+          # sets the list but this line: the tasks run in this job, beside
+          # the App token, so a repository's renovate.json can neither widen
+          # the list nor chain a second command onto one, as Renovate runs
+          # each without a shell. In order:
+          # - templ generate writes the Go for each .templ file, run as the
+          #   templ that tools/go.mod pins;
+          # - sqlc generate writes the query code, run as the sqlc that
+          #   tools/go.mod pins;
+          # - ogen writes Pisati's API server from api/openapi.yaml, run as
+          #   the ogen that tools/go.mod pins; -clean empties
+          #   internal/api/apigen first, so no file of an older version
+          #   stays behind;
+          # - pnpm install puts the locked packages in node_modules, which
+          #   Renovate's own lockfile update never creates, for genicons to
+          #   read; --frozen-lockfile installs only what the lockfile holds,
+          #   --ignore-scripts runs no package's install script, and
+          #   --ignore-pnpmfile runs no pnpmfile hook of the repository's;
+          # - go run ./cmd/genicons writes the icons from lucide-static;
+          # - go run ./cmd/genchroma writes the colours of highlighted code
+          #   from the chroma that go.mod pins;
+          # - go run ./cmd/gentemml copies Temml's script, stylesheet and
+          #   fonts from the temml package pnpm installs;
+          # - go run ./cmd/modsync keeps a repository's test module, such as
+          #   pisati's test/acceptance, in step with the root after each Go
+          #   update;
+          # - go run ./cmd/pisati-seccomp-default rewrites ci's copy of
+          #   Docker's default seccomp profile from the moby/profiles commit
+          #   the pull request moved its pin to. It is ci's own command;
+          # - go run ./cmd/pisati-ci-checkout checks pisati-platform/ci out into .ci
+          #   at the commit the moved workflows pin, for a command after it
+          #   that reads .ci. It is the repository's copy of ci's, which
+          #   go-lint holds byte for byte to ci's.
+          # The patterns bound the command line only: a repository's .npmrc
+          # or pnpm-workspace.yaml can still change what pnpm does, as the
+          # repository's own code runs here anyway.
+          # Renovate parses the value as JSON5, which reads an unknown escape
+          # such as a backslash before a dot as the dot alone, matching any
+          # character. So each backslash is doubled, to reach the pattern as
+          # one.
+          RENOVATE_ALLOWED_COMMANDS: >-
+            ["^go tool -modfile=tools/go\\.mod templ generate$",
+            "^go tool -modfile=tools/go\\.mod sqlc generate$",
+            "^go tool -modfile=tools/go\\.mod ogen -config api/ogen\\.yml -clean -package apigen -target internal/api/apigen api/openapi\\.yaml$",
+            "^pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile$",
+            "^go run \\./cmd/genicons$",
+            "^go run \\./cmd/genchroma$",
+            "^go run \\./cmd/gentemml$",
+            "^go run \\./cmd/modsync$",
+            "^go run \\./cmd/pisati-seccomp-default$",
+            "^go run \\./cmd/pisati-ci-checkout$"]
+
+      # The retry's failure, which let Renovate run, still fails the job,
+      # whether Renovate passed or not
+      - name: Fail on the retry's failure
+        if: >-
+          !cancelled()
+          && (steps.retry-fetch.outcome == 'failure'
+              || steps.retry-go.outcome == 'failure'
+              || steps.retry.outcome == 'failure')
+        env:
+          FETCH: ${{ steps.retry-fetch.outcome }}
+          GO: ${{ steps.retry-go.outcome }}
+          RETRY: ${{ steps.retry.outcome }}
+        run: |
+          echo "The retry of failed pull requests failed, and Renovate ran without it: fetching pisati-platform/ci ${FETCH}, installing Go ${GO}, pisati-renovate-retry ${RETRY}. Its step's log says why." >&2
+          exit 1

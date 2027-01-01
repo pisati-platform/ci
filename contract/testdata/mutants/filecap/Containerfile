@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# The fixture with cap_net_bind_service=ep on its binary. Under
+# --cap-drop ALL the kernel refuses to exec such a binary at all. COPY
+# --from keeps the security.capability extended attribute, under BuildKit
+# and Buildah alike.
+
+# The Go fixture, which the test builds and passes in
+ARG FIXTURE
+
+FROM ${FIXTURE} AS fixture
+
+FROM docker.io/library/debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS setcap
+# DL3008 asks for apt versions to be pinned. The base is pinned by digest,
+# and setcap only marks a test binary here: nothing of this stage but that
+# binary reaches the image, and a pin would break at Debian's next point
+# release.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libcap2-bin \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=fixture /usr/local/bin/minimal /minimal
+# The build fails here, rather than the test later, if the capability did
+# not take.
+RUN setcap cap_net_bind_service=ep /minimal \
+    && test "$(getcap /minimal)" = '/minimal cap_net_bind_service=ep'
+
+FROM fixture
+COPY --from=setcap /minimal /usr/local/bin/minimal

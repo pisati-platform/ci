@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# GitHub's CodeQL over the calling repository's source, for the languages it
+# names, which every pisati-platform repository calls from its own triggers,
+# main and a weekly run. Its findings are the caller's code scanning alerts.
+# A finding blocks no pull request.
+#
+# The caller's job grants contents: read and security-events: write.
+name: codeql
+
+on:
+  workflow_call:
+    inputs:
+      languages:
+        description: >-
+          The languages to read, a JSON list from go,
+          javascript-typescript and actions
+        type: string
+        required: true
+
+permissions: {}
+
+env:
+  # The mise release jdx/mise-action installs. Renovate moves it.
+  # renovate: datasource=github-releases depName=jdx/mise
+  MISE_VERSION: 2026.12.23
+  # mise gives a failed tool download 3 retries, over about 5 seconds. 5
+  # retries wait up to about 35 seconds (200ms, 1s, 4s, then 15s each, with
+  # jitter), enough to outlast a short outage of the download host.
+  MISE_HTTP_RETRIES: "5"
+  # Go's default GOPROXY falls back to the origin only on a 404 or 410; the
+  # `|` also falls back on a timeout or any other proxy error. go.sum and
+  # GOSUMDB still check every module.
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  analyze:
+    name: analyze (${{ matrix.language }})
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(inputs.languages) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # upload the findings
+    # The job can write the caller's alerts, so mise installs the Go below
+    # and nothing more.
+    env:
+      MISE_AUTO_INSTALL: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Go the caller builds with, for CodeQL's own build of it. Before
+      # init, which records where go is and warns of one that came later.
+      - name: Install the caller's Go
+        if: matrix.language == 'go'
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          install_args: core:go
+
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          # CodeQL reads Go only as a build compiles it, and the others as
+          # they are
+          build-mode: ${{ matrix.language == 'go' && 'autobuild' || 'none' }}
+
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          # One for each language, or each analysis would replace the last
+          category: "/language:${{ matrix.language }}"

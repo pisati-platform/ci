@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# The fixture with a shell at /bin/sh, in a /usr/bin only root may search:
+# uid 65532 cannot look the shell up, and cannot tell it is not there
+# either, which is no proof of its absence. /bin is a link to usr/bin in
+# the fixture.
+
+# The Go fixture, which the test builds and passes in
+ARG FIXTURE
+
+FROM docker.io/library/busybox:1.38.0-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c AS shell
+RUN mkdir -p /out/usr/bin \
+    && cp /bin/busybox /out/usr/bin/sh \
+    && chmod 0700 /out/usr/bin
+
+FROM ${FIXTURE}
+# --link builds the layer on its own, so its usr/bin keeps mode 0700 over
+# the fixture's. A COPY onto the fixture would keep the fixture's mode.
+COPY --link --from=shell /out/ /

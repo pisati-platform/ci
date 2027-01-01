@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# The fixture declaring a volume. Under the contract the engine
+# mounts a writable anonymous volume there, which no run flag asked for.
+
+# The Go fixture, which the test builds and passes in
+ARG FIXTURE
+
+FROM docker.io/library/busybox:1.38.0-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c AS data
+RUN mkdir -p /out/data
+
+# /data is 65532's, as an app's would be, so the anonymous volume each
+# engine mounts there takes that owner: on Docker as on Podman, the
+# contract's user can write to it, and exec what it wrote
+FROM ${FIXTURE}
+COPY --from=data --chown=65532:65532 /out/data /data
+VOLUME /data

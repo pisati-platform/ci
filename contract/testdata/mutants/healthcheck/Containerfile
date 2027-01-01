@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# The fixture with its HEALTHCHECK one second slower: still exec form, the
+# same probe and every other timing the same.
+
+# The Go fixture, which the test builds and passes in
+ARG FIXTURE
+FROM ${FIXTURE}
+
+HEALTHCHECK --interval=31s --timeout=10s --start-period=60s --retries=3 \
+    CMD ["/usr/local/bin/minimal", "health"]

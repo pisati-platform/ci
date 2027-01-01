@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# Built first by TestBuildBesideImageRemoval: its first step is the one
+# store-race/second takes from the cache, and its image goes while that
+# build is still running.
+
+FROM docker.io/library/busybox:1.38.0-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c
+
+# The step both builds share
+RUN echo shared > /shared
+# DL3059 would fold this into the step above, which both builds share:
+# this one is apart on purpose, the one that tells them apart
+# hadolint ignore=DL3059
+RUN echo first > /first

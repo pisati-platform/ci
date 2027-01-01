@@ -1,0 +1,208 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:best-practices"],
+  "ignorePresets": ["security:minimumReleaseAgeNpm"],
+  "prHourlyLimit": 0,
+  "prConcurrentLimit": 0,
+  "semanticCommits": "disabled",
+  "rebaseWhen": "conflicted",
+  "automerge": true,
+  "automergeType": "pr",
+  "automergeStrategy": "squash",
+  "platformAutomerge": false,
+  "ignoreTests": false,
+  "description": [
+    "ignorePaths replaces config:best-practices's list rather than merging with it, so the list is restated: it is the one Renovate 45.1.0's :ignoreModulesAndTests preset gives (lib/config/presets/internal/default.preset.ts, lines 306-317), without **/test/** and **/tests/**. Test folders are read, so that a dependency a test uses, such as a test module's go.mod, gets updates like any other. A repository that must keep one ignored names it in its own renovate.json, as pisati-platform/pisati does for test/acceptance.",
+    "postUpdateOptions turns on go mod tidy after each Go module update, so go.sum loses the lines only the old version needed, which go mod tidy -diff in just lint refuses. Only the gomod manager reads gomodTidy. It is set here and not in a gomod packageRule because Renovate takes a branch's artifact options from its first update alone (lib/workers/repository/updates/generate.ts), and in the toolchain group that is often a mise tool: a gomod rule's option would then never reach go.mod. Renovate still skips the tidy on a major, which changes the import path and needs a person.",
+    "rebaseWhen is conflicted because the merge queue tests every pull request on top of the latest main. A pull request needs no rebase and rebuild each time main moves; only a conflict needs one."
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__tests__/**",
+    "**/__fixtures__/**",
+    "**/.mise/locks/**",
+    "**/.config/mise/locks/**"
+  ],
+  "postUpdateOptions": ["gomodTidy"],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["* * * * 1-2"],
+    "automerge": true
+  },
+  "logLevelRemap": [
+    {
+      "description": "An update Renovate cannot date, such as a rebuilt digest on a registry that gives no timestamp, is not held by the minimumReleaseAge rule below, by choice: minimumReleaseAgeBehaviour is timestamp-optional. Renovate still warns, on every run, that it went ahead without a timestamp, and each warning is listed under Repository Problems on the Dependency Dashboard, where it reads as something to fix. Info keeps the line in the run's log and off the dashboard. logLevelRemap is a repository option that a packageRule cannot carry, so it stays here.",
+      "matchMessage": "/^Some (release|upgrade)\\(s\\) did not have a releaseTimestamp, but as we're running with minimumReleaseAgeBehaviour=timestamp-optional, proceeding/",
+      "newLogLevel": "info"
+    }
+  ],
+  "commitMessageAction": "update",
+  "commitBody": "{{#if (equals updateType 'digest')}}Upstream rebuilt the tag, so the pinned digest is stale.{{else}}Upstream published a newer release.{{/if}}\n\nDeveloped-by: Aryan Ameri <github@aryan.ameri.coffee>\nAssisted-by: <Renovate:renovate-{{{renovateVersion}}}>",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The BuildKit image docker/setup-buildx-action runs, pinned by a driver-opts line, where no default manager reads it.",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["image=(?<depName>moby/buildkit):(?<currentValue>v[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "The SBOM scanner image BuildKit runs for --attest type=sbom, pinned as its generator argument, where no default manager reads it.",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["generator=(?<depName>docker/buildkit-syft-scanner):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "The registry image a workflow starts to rehearse a publish. Only the line after a '# renovate: registry' marker is read, so no other registry image in a workflow is touched.",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["# renovate: registry\\n[^\\n]*docker run [^\\n]* (?<depName>registry):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "The mise release jdx/mise-action installs, pinned as MISE_VERSION in a workflow env block under a '# renovate:' marker. mise tags its releases v2026.11.7; the action takes the bare form, which is what the README shows, so the v is stripped.",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["# renovate: datasource=(?<datasource>github-releases) depName=(?<depName>jdx/mise)\\n\\s*MISE_VERSION: [\"']?(?<currentValue>[0-9.]+)[\"']?"],
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Subject prefix for the local toolchain: mise.toml, Go modules and npm packages. Kernel style, 'subsystem: short description', because these are commits on main like any other.",
+      "matchManagers": ["mise", "gomod", "npm"],
+      "commitMessagePrefix": "tools:"
+    },
+    {
+      "description": "Subject prefix for the github-actions manager's upgrades: the action pins and the reusable-workflow refs, pisati-platform/ci's among them.",
+      "matchManagers": ["github-actions"],
+      "commitMessagePrefix": "ci:"
+    },
+    {
+      "description": "Subject prefix for the build tools the shared regex managers above pin in workflows. A manager cannot carry commitMessagePrefix itself, and the github-actions rule does not reach a custom.regex upgrade.",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["moby/buildkit", "docker/buildkit-syft-scanner", "registry", "jdx/mise"],
+      "commitMessagePrefix": "ci:"
+    },
+    {
+      "description": "Subject prefix for a repository's image build inputs, wherever a Containerfile or Dockerfile appears. Kernel style, 'subsystem: short description', because these are commits on main like any other.",
+      "matchManagers": ["dockerfile"],
+      "commitMessagePrefix": "build:"
+    },
+    {
+      "description": "ci's pin check refuses a repository whose pisati-platform/ci refs name more than one SHA, and a repository calls several reusable workflows on several lines. Every ref therefore has to move in one commit, so they share one group and one PR.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["pisati-platform/ci"],
+      "groupName": "pisati-platform/ci"
+    },
+    {
+      "description": "A new major of pisati-platform/ci is a release that holds a commit with a Breaking-change: trailer, so a person approves it from the Dependency Dashboard. Minor releases keep automerging.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["pisati-platform/ci"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "A minor, patch or digest move of a local tool, Go module or npm package joins one toolchain pull request, so a repository gets one CI run for them instead of one each, and a failure stays inside the toolchain. A major keeps its own pull request.",
+      "matchManagers": ["mise", "gomod", "npm"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "toolchain"
+    },
+    {
+      "description": "A minor, patch or digest move of a GitHub Action, or of another pin the github-actions manager reads in a workflow, such as a container or service image, joins one workflow pins pull request, so a repository gets one CI run for them instead of one each. It sits after the pisati-platform/ci rules, so a pisati-platform/ci move that is not a major joins this group, and a pisati-platform/ci major keeps its own group and its approval.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "workflow pins"
+    },
+    {
+      "description": "The build tools the shared regex managers pin in workflows move in the same workflow pins pull request as the actions, for the same reason: one CI run, and a failure stays inside the workflows.",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["moby/buildkit", "docker/buildkit-syft-scanner", "registry", "jdx/mise"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "workflow pins"
+    },
+    {
+      "description": "A minor, patch or digest move of an image a Containerfile names joins one build inputs pull request, so a repository gets one CI run for them instead of one each, and a failure stays inside the image build. Rules after this one keep their own groups, such as Docker Hardened Images'.",
+      "matchManagers": ["dockerfile"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "build inputs"
+    },
+    {
+      "description": "A mise aqua: tool is looked up by GitHub release, not by git tag, which is what Renovate does for it otherwise. mise installs from the release's assets, so a tag with no release, or a tag whose assets are not uploaded yet, as grype's v0.123.0 was, is never proposed. The rule after this one keeps trivy's own datasource.",
+      "matchDepNames": ["/^aqua:/"],
+      "overrideDatasource": "github-releases"
+    },
+    {
+      "description": "trivy is looked up on Docker Hub, not GitHub. The aquasecurity org has an IP allow list, and GitHub enforces it on API reads by an App installed on an organisation, as pisati-platform-renovate is, so every github-tags or github-releases lookup is refused and the 403 surfaces only as no-result. mise still installs from the release download, which the allow list does not cover. aquasec/trivy is pushed by the same GoReleaser run that publishes those binaries, tagged with the same bare version. Docker versioning keeps latest, canary and the older per-architecture tags such as 0.71.2-amd64 out of the candidates. Digests are not pinned: config:best-practices pins every Docker lookup, but mise.toml holds a version, not an image reference, so a digest has nowhere to go.",
+      "matchDepNames": ["aqua:aquasecurity/trivy"],
+      "overrideDatasource": "docker",
+      "overridePackageName": "aquasec/trivy",
+      "versioning": "docker",
+      "pinDigests": false
+    },
+    {
+      "description": "The go line in go.mod is a language version, not a library. Bump, not widen, because go-mod-directive versioning reads go 1.27.0 as ^1.27.0 and would otherwise never propose anything.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang"],
+      "rangeStrategy": "bump"
+    },
+    {
+      "description": "A new Go minor or major on the go line can enable newer vet checks and language changes, which ride on the language version and can fail a build that passed before, so a person approves it from the Dependency Dashboard. It has its own group, go directive, because a group needs approval when any member does, and this approval must not hold the toolchain group.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang"],
+      "matchUpdateTypes": ["major", "minor"],
+      "groupName": "go directive",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "A Go patch never moves the go line. The line is the oldest Go the module accepts, and a patch keeps its language version; the Go that builds is mise.toml's, under GOTOOLCHAIN=local, and the mise manager moves it to each patch. Raising the line to a patch in its own pull request would require a Go that mise.toml does not install until its own pull request merges, so the go line's pull request could never go green first.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang"],
+      "matchUpdateTypes": ["patch"],
+      "enabled": false
+    },
+    {
+      "description": "github.com/pisati-platform/ci reaches each repository through a replace to a local .ci/ checkout that the workflow refs pin, so the go.mod version is a placeholder. The github-actions digest on those refs is the one dependency that moves it, and a gomod PR would only churn the placeholder.",
+      "matchManagers": ["gomod"],
+      "matchDepNames": ["github.com/pisati-platform/ci"],
+      "enabled": false
+    },
+    {
+      "description": "Every Docker Hardened Image moves in one DHI images pull request, in every file that names it, so an app is built and run on images of the same day. Majors come with the rest, since a dated tag such as dhi.io/static's is one. The rules after this one keep Node's majors apart. Renovate opens one pull request for a new tag and for a rebuilt digest alike.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["dhi.io/**"],
+      "groupName": "DHI images",
+      "separateMajorMinor": false,
+      "separateMultipleMajor": false
+    },
+    {
+      "description": "A DHI Node major is proposed apart from Node's minors and digests, which stay in the DHI images group. The rule above would propose only the newest major, in that group's one branch. Renovate asks for Dependency Dashboard approval only when it creates a branch, so a major that a repository holds with dependencyDashboardApproval would join an open group branch without it, or, with no branch open, hold back the whole group. separateMajorMinor is read at lookup, so this rule cannot name an update type.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["dhi.io/node"],
+      "separateMajorMinor": true
+    },
+    {
+      "description": "A DHI Node major has a branch of its own, major-dhi-node, named after Node, so a repository that holds it for approval shows it as Node's on the Dependency Dashboard.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["dhi.io/node"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "DHI Node"
+    },
+    {
+      "description": "Every release of outside code, npm packages included, is held for 3 days before Renovate proposes it, so a bad or pulled release has time to be found before it is taken. An update Renovate cannot date, such as a rebuilt digest on a registry that gives no timestamp, is not held. pisati-platform's own releases, its actions and reusable workflows, Go modules and images, never wait. Security updates are not held either.",
+      "matchPackageNames": ["!pisati-platform/**", "!github.com/pisati-platform/**", "!ghcr.io/pisati-platform/**"],
+      "minimumReleaseAge": "3 days",
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "npm packages keep the exceptions that config:best-practices's own npm hold, switched off above since the 3 days cover npm too, had: a lock file maintenance, a replacement, a pin, a bump, a lockfile update and a rollback carry no release date, or are made by npm itself, so the hold does not apply to them. Lock file maintenance would otherwise pass the age to npm as its --before date. The list is the one Renovate 45.44.1's security:minimumReleaseAgeNpm preset gives.",
+      "matchDatasources": ["npm"],
+      "matchUpdateTypes": ["lockFileMaintenance", "replacement", "pin", "bump", "lockfileUpdate", "rollback"],
+      "minimumReleaseAge": null
+    }
+  ]
+}

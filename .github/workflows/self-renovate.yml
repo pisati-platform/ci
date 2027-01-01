@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# Renovate for ci itself, through renovate.yml from this same commit, so
+# every change to it runs here first. Renovate adds its own pull requests to
+# the merge queue only while the repository variable CI_AUTOMERGE is
+# `enabled`, compared without regard to case. Unset, empty or anything else
+# turns automerge off from the next run.
+
+name: self-renovate
+
+on:
+  # Every 6 hours. This cron is Renovate's only clock: the preset sets no
+  # schedule of its own, so a run GitHub starts late still opens its pull
+  # requests instead of finding itself outside a window.
+  schedule:
+    - cron: '5 4,10,16,22 * * *'
+  # A tick on the Dependency Dashboard takes effect now, without a wait.
+  issues:
+    types: [edited]
+  # Every merge. A merge can leave another open PR conflicting with the new
+  # main, and GitHub re-runs nothing when a base moves. The preset's
+  # rebaseWhen has Renovate rebase only a PR that conflicts, since the merge
+  # queue tests every other one on top of the latest main; this makes that
+  # run, and the queueing of any PR that has turned green, the next few
+  # minutes rather than at the next scheduled run.
+  push:
+    branches: [main]
+  # CI finishing on one of Renovate's branches, so a green pull request
+  # joins the merge queue now and the next follows, instead of each waiting
+  # for a scheduled run.
+  # The job checks out nothing and runs nothing from the run that triggered
+  # it: Renovate reads only the default branch, so a fork's branch named
+  # renovate/* gains nothing by matching.
+  workflow_run: # zizmor: ignore[dangerous-triggers] justified in the comment above
+    workflows: [self-ci]
+    types: [completed]
+    branches: ['renovate/**']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  renovate:
+    name: renovate
+    # A job-level call, which GitHub resolves from this commit before any
+    # step runs, so no checkout can stand in for it. The $/ form zizmor asks
+    # for is one actionlint 1.7.12 cannot parse yet.
+    uses: ./.github/workflows/renovate.yml # zizmor: ignore[self-repository] see above
+    with:
+      automerge: ${{ vars.CI_AUTOMERGE == 'enabled' }}
+    # By name, never `inherit`: the called workflow gets this one secret
+    # and no other. An environment secret reaches it only when passed.
+    secrets:
+      RENOVATE_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+    # Renovate works through the App's token; GITHUB_TOKEN needs nothing.
+    permissions: {}

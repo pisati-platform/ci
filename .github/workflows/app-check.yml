@@ -1,0 +1,673 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# The checks every pisati-platform app repository's build workflow calls, on every
+# event it runs on: lint, build the image for both architectures, then run
+# the acceptance suite against each under Docker and Podman, and scan it.
+# Every job checks pisati-platform/ci out at this workflow's commit into .ci and
+# fails unless the caller's workflows all pin that commit, then runs the
+# caller's own recipes, which import the shared ones from .ci.
+#
+# The images it builds are the ones app-publish.yml pushes: the build job
+# uploads each as the artifact image-<arch>.
+#
+# A Containerfile may build from Docker Hardened Images, which dhi.io
+# answers nothing about without a login. A caller that passes the input
+# dhi-username and the secret DHI_TOKEN has the lint, build and test jobs
+# log in first, each test job for the engine it runs, Docker or Podman; both
+# are optional, and a caller that passes neither runs as before. A pull
+# request from a fork gets no secrets, so it cannot lint, build or test a
+# DHI image.
+#
+# The caller's job grants contents: read, packages: read and
+# security-events: write. The lint and build jobs
+# install the caller's whole mise.toml, which must declare cosign as
+# "aqua:sigstore/cosign", for pisati-verify-images: build runs it on the
+# root Containerfile, and lint on each Containerfile the optional
+# verify-containerfiles input lists. Of the caller's mise.toml, the scan
+# job installs only Go, just, Trivy, grype and cosign, each declared at
+# one version: Go as "core:go" (mise reads the short "go" the same way),
+# and just, Trivy, grype and cosign as exactly "aqua:casey/just",
+# "aqua:aquasecurity/trivy", "aqua:anchore/grype" and
+# "aqua:sigstore/cosign".
+name: app-check
+
+on:
+  workflow_call:
+    inputs:
+      dhi-username:
+        description: >-
+          The Docker Hardened Images (dhi.io) username that DHI_TOKEN
+          belongs to. When set, lint, build and test log in to dhi.io with it
+        type: string
+        default: ''
+      verify-containerfiles:
+        description: >-
+          Containerfiles besides the root one, one path per line from the
+          caller's root, whose images the lint job verifies before just
+          lint runs, as the build job verifies the root one's. A caller
+          lists each Containerfile whose images its lint runs
+        type: string
+        default: ''
+      full-history:
+        description: >-
+          Check the caller out with its whole git history in the lint job,
+          for a lint that scans every commit, such as a secret scan. Off,
+          the checkout holds the one commit, as it always has
+        type: boolean
+        default: false
+    secrets:
+      DHI_TOKEN:
+        description: The access token for dhi-username on dhi.io
+        required: false
+
+permissions: {}
+
+env:
+  # The mise release jdx/mise-action installs. Renovate moves it.
+  # renovate: datasource=github-releases depName=jdx/mise
+  MISE_VERSION: 2026.12.23
+  # mise gives a failed tool download 3 retries, over about 5 seconds. 5
+  # retries wait up to about 35 seconds (200ms, 1s, 4s, then 15s each, with
+  # jitter), enough to outlast a short outage of the download host.
+  MISE_HTTP_RETRIES: "5"
+  # Go's default GOPROXY falls back to the origin only on a 404 or 410; the
+  # `|` also falls back on a timeout or any other proxy error. go.sum and
+  # GOSUMDB still check every module.
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  # lint.yml's steps, and what an app's lint needs besides. The pin
+  # check's skip names pisati-platform/ci, which never calls this workflow, so a
+  # caller's pin is always checked. The job also logs in to dhi.io, and
+  # verifies the images of the Containerfiles verify-containerfiles
+  # lists. A job calling lint.yml
+  # would be a reusable workflow nested in this one, and its check would
+  # be named `<caller> / lint / lint`.
+  lint:
+    name: lint
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The strings, since an expression reads the number 0 as false.
+          fetch-depth: ${{ inputs.full-history && '0' || '1' }}
+          persist-credentials: false
+
+      # A step's `uses: ./` and a recipe's .ci/ both resolve against the
+      # caller's checkout, so this workflow's own commit goes in there.
+      - name: Check out pisati-platform/ci at this workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci
+          persist-credentials: false
+
+      # Before the pin check, which needs the caller's pinned Go.
+      - id: mise
+        continue-on-error: true
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+
+      # mise trusts a 404 from mise-versions.jdx.dev, which can lag a new
+      # release, and asks GitHub directly only with that host off. The first
+      # try keeps it, since GitHub refuses API lookups for trivy's
+      # organisation.
+      - name: Install the tools again, asking GitHub directly
+        if: steps.mise.outcome == 'failure'
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+        env:
+          MISE_USE_VERSIONS_HOST: "false"
+
+      # The Go cache below holds compiled packages, golangci-lint's
+      # analysis and the downloaded modules, so that a lint does not
+      # compile the whole module and its tests from scratch. It weakens no
+      # check: callers' recipes run go test with -count=1, so no test
+      # result is ever taken from it, and Go and golangci-lint key every
+      # entry on its inputs (golangci-lint on its own version, its
+      # configuration and go.mod as well), so a change to any of them is a
+      # miss. Its key names the Go release, read here, since the job
+      # knows it only from the caller's mise.toml.
+      - name: Name the Go cache
+        id: go-cache
+        run: echo "go=$(go env GOVERSION)" >> "${GITHUB_OUTPUT}"
+
+      # As with the build job's layers: a pull request's runs and the
+      # merge queue's restore main's cache and save nothing. A queue ref
+      # reads the default branch's caches, so what the daily slot saves
+      # reaches both. Restored before any go command runs, since the
+      # module cache's files are read-only.
+      - name: Restore the Go cache
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+            ~/go/pkg/mod
+          key: go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache.outputs.go }}-${{ hashFiles('**/go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache.outputs.go }}-${{ hashFiles('**/go.sum') }}-
+            go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache.outputs.go }}-
+
+      # `just setup` would otherwise check .ci out again at whatever commit
+      # the caller's workflows pin, and lint with that one. ci's tools build
+      # as ci's own module, since Go maps no ./.ci/ path into a caller's
+      # module, and run from the caller's root, so -dir's default is its.
+      - name: Check the caller pins this commit of pisati-platform/ci
+        if: github.repository != 'pisati-platform/ci'
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          go -C .ci build -o "${GITHUB_WORKSPACE}/.ci/bin/" ./cmd/...
+          .ci/bin/pisati-pin -expect "${WORKFLOW_SHA}"
+
+      # dhi.io answers nothing without a login, `docker build --check` reads
+      # each base's metadata from it, and a fork's pull request has no secret.
+      - name: Log in to dhi.io
+        if: inputs.dhi-username != ''
+        env:
+          DHI_USERNAME: ${{ inputs.dhi-username }}
+          DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
+        run: .ci/share/dhi-login.sh docker
+
+      # Before anything the lint runs from them, each listed Containerfile's
+      # images are verified as the build job verifies the root one's. The
+      # pin check above has built the tool. pisati-verify-images keeps its
+      # own empty DOCKER_CONFIG, so it needs the DHI credentials in its
+      # environment, not the job's login.
+      - name: Verify the images the listed Containerfiles build from
+        if: inputs.verify-containerfiles != ''
+        env:
+          VERIFY_CONTAINERFILES: ${{ inputs.verify-containerfiles }}
+          DHI_USERNAME: ${{ inputs.dhi-username }}
+          DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
+        run: |
+          while read -r f; do
+            [ -n "${f}" ] || continue
+            echo "${f}:"
+            .ci/bin/pisati-verify-images -containerfile "${f}"
+          done <<<"${VERIFY_CONTAINERFILES}"
+
+      - run: just setup
+      - run: just lint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # A gate only reads. One that writes would pass here on what it had
+      # just mended, and leave the commit as it was.
+      - name: Fail if a gate changed the work tree
+        run: |
+          changed="$(git status --porcelain)"
+          if [ -n "${changed}" ]; then
+            printf 'lint left these files changed or new:\n%s\n' "${changed}" >&2
+            exit 1
+          fi
+
+      # Only the daily slot and the button on main save the cache. Since
+      # the merge queue, a merge to main starts no build run in a queue
+      # repository, so these two are main's runs; a repository with no
+      # queue has the daily slot too. Neither restored anything, so the
+      # cache saved is one compiled from scratch, and what a pull request
+      # or a queue run compiled never reaches main's. Each save is a new
+      # entry, by the run id, and GitHub evicts the least recently used.
+      # A path that does not exist, golangci-lint's in a repository that
+      # runs none, is left out, and none at all only warns.
+      - name: Save the Go cache
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+            ~/go/pkg/mod
+          key: go-lint-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache.outputs.go }}-${{ hashFiles('**/go.sum') }}-${{ github.run_id }}
+
+      - name: Log out of dhi.io
+        if: always() && inputs.dhi-username != ''
+        run: docker logout dhi.io
+
+  build:
+    name: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A step's `uses: ./` and a recipe's .ci/ both resolve against the
+      # caller's checkout, so this workflow's own commit goes in there.
+      - name: Check out pisati-platform/ci at this workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci
+          persist-credentials: false
+
+      # Before the pin check, which needs the caller's pinned Go.
+      - id: mise
+        continue-on-error: true
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+
+      # Without mise-versions.jdx.dev, as the first job's second try says why.
+      - name: Install the tools again, asking GitHub directly
+        if: steps.mise.outcome == 'failure'
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+        env:
+          MISE_USE_VERSIONS_HOST: "false"
+
+      # `just setup` would otherwise check .ci out again at whatever commit
+      # the caller's workflows pin, and lint with that one. ci's tools build
+      # as ci's own module, since Go maps no ./.ci/ path into a caller's
+      # module, and run from the caller's root, so -dir's default is its.
+      - name: Check the caller pins this commit of pisati-platform/ci
+        if: github.repository != 'pisati-platform/ci'
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          go -C .ci build -o "${GITHUB_WORKSPACE}/.ci/bin/" ./cmd/...
+          .ci/bin/pisati-pin -expect "${WORKFLOW_SHA}"
+
+      # dhi.io answers nothing without a login, and the verification and the
+      # build both read each base from it. A fork's pull request has no secret.
+      - name: Log in to dhi.io
+        if: inputs.dhi-username != ''
+        env:
+          DHI_USERNAME: ${{ inputs.dhi-username }}
+          DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
+        run: .ci/share/dhi-login.sh docker
+
+      # Before anything is built from them: every image the Containerfile
+      # names must be pinned by digest, and each Docker Hardened Image
+      # verified by its cosign signature. A local `just build` skips this.
+      - name: Verify the images the Containerfile builds from
+        env:
+          DHI_USERNAME: ${{ inputs.dhi-username }}
+          DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
+        run: .ci/bin/pisati-verify-images
+
+      # The default docker driver cannot write an image index
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - name: Pin the build clock to the commit
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "${GITHUB_ENV}"
+      # The pull request's runs and the merge queue's restore main's layer
+      # cache and save nothing. A queue ref reads the default branch's
+      # caches, so what the daily slot saves reaches both. The two events
+      # that publish build from scratch and restore nothing.
+      - name: Restore the build layers
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/.buildx-cache
+          key: buildx-${{ matrix.arch }}-${{ hashFiles('Containerfile') }}-${{ github.run_id }}
+          restore-keys: |
+            buildx-${{ matrix.arch }}-${{ hashFiles('Containerfile') }}-
+            buildx-${{ matrix.arch }}-
+
+      # An OCI layout is used to enable attestations. The revision label
+      # names the commit checked out and built, so that docker inspect and
+      # podman inspect show it: main's commit on the two events that
+      # publish, and on a pull request the test merge GitHub made, and in
+      # the merge queue the merge commit it made, whose tree is what was
+      # built. It overrides a LABEL of the same name in the Containerfile.
+      - name: Build the image
+        run: |
+          image=$(just --evaluate IMAGE)
+          revision=$(git rev-parse HEAD)
+          args=(
+            --attest 'type=provenance,mode=max'
+            --attest 'type=sbom,generator=docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430'
+            --output 'type=oci,dest=/tmp/image.tar,rewrite-timestamp=true'
+            --label "org.opencontainers.image.revision=${revision}"
+            -f Containerfile -t "${image}"
+          )
+          if [ "${GITHUB_EVENT_NAME}" = schedule ] ||
+            [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ]; then
+            # The daily slot and the button, the two runs that publish. A
+            # cache hit there would mean the daily build tested nothing
+            # upstream, and a publish would ship whatever an earlier run
+            # fetched. Neither restores the cache, and the builder is the
+            # one setup-buildx made for this job, so every stage builds
+            # from scratch. The layers are then saved as main's cache, which
+            # pull request and queue runs restore.
+            args+=(--cache-to 'type=local,dest=/tmp/.buildx-cache,mode=max')
+          else
+            # A pull request or a queue run restores main's cache and saves
+            # nothing, so it exports none.
+            args+=(--cache-from 'type=local,src=/tmp/.buildx-cache')
+          fi
+          docker buildx build "${args[@]}" .
+
+      # Only the daily slot and the button on main save the cache, so the
+      # layers a pull request or a queue run built never reach main's.
+      - name: Save the build layers
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/.buildx-cache
+          key: buildx-${{ matrix.arch }}-${{ hashFiles('Containerfile') }}-${{ github.run_id }}
+
+      - name: Publish the image as an artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: /tmp/image.tar
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Log out of dhi.io
+        if: always() && inputs.dhi-username != ''
+        run: docker logout dhi.io
+
+  test:
+    name: test
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        engine: [docker, podman]
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A step's `uses: ./` and a recipe's .ci/ both resolve against the
+      # caller's checkout, so this workflow's own commit goes in there.
+      - name: Check out pisati-platform/ci at this workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci
+          persist-credentials: false
+
+      # Before the pin check, which needs the caller's pinned Go.
+      - id: mise
+        continue-on-error: true
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+
+      # Without mise-versions.jdx.dev, as the first job's second try says why.
+      - name: Install the tools again, asking GitHub directly
+        if: steps.mise.outcome == 'failure'
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+        env:
+          MISE_USE_VERSIONS_HOST: "false"
+
+      # `just setup` would otherwise check .ci out again at whatever commit
+      # the caller's workflows pin, and lint with that one. ci's tools build
+      # as ci's own module, since Go maps no ./.ci/ path into a caller's
+      # module, and run from the caller's root, so -dir's default is its.
+      - name: Check the caller pins this commit of pisati-platform/ci
+        if: github.repository != 'pisati-platform/ci'
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          go -C .ci build -o "${GITHUB_WORKSPACE}/.ci/bin/" ./cmd/...
+          .ci/bin/pisati-pin -expect "${WORKFLOW_SHA}"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: /tmp
+
+      - name: Allow unprivileged user namespaces
+        if: matrix.engine == 'podman'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # Rootless podman schedules an image HEALTHCHECK through a transient
+      # systemd user timer. A runner has no user session, so podman silently
+      # falls back to the cgroupfs manager, never runs the check, and leaves
+      # State.Health a nil pointer - which reads as a broken image rather than
+      # a runner that cannot schedule anything.
+      - name: Give podman a systemd user session
+        if: matrix.engine == 'podman'
+        run: |
+          sudo loginctl enable-linger "${USER}"
+          uid=$(id -u)
+          for _ in $(seq 30); do
+            [ -S "/run/user/${uid}/bus" ] && break
+            sleep 1
+          done
+          [ -S "/run/user/${uid}/bus" ] || {
+            echo "no user bus at /run/user/${uid}/bus after 30s" >&2
+            exit 1
+          }
+          echo "XDG_RUNTIME_DIR=/run/user/${uid}" >> "${GITHUB_ENV}"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${uid}/bus" \
+            >> "${GITHUB_ENV}"
+
+      - name: Use slirp4netns rather than pasta
+        if: matrix.engine == 'podman'
+        run: |
+          mkdir -p ~/.config/containers
+          printf '[network]\ndefault_rootless_network_cmd = "slirp4netns"\n' \
+            > ~/.config/containers/containers.conf
+          podman info --format '{{.Host.RootlessNetworkCmd}}'
+          # systemd here, not cgroupfs, or the healthcheck timer never fires.
+          podman info --format '{{.Host.CgroupManager}}'
+
+      # An acceptance suite may build an image from a DHI base, and dhi.io
+      # answers nothing without a login. Each engine reads its own
+      # credentials: Docker its config file, rootless podman the auth file
+      # under XDG_RUNTIME_DIR, which the user session step above has set.
+      - name: Log in to dhi.io
+        if: matrix.engine == 'docker' && inputs.dhi-username != ''
+        env:
+          DHI_USERNAME: ${{ inputs.dhi-username }}
+          DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
+        run: .ci/share/dhi-login.sh docker
+
+      - name: Log in to dhi.io under podman
+        if: matrix.engine == 'podman' && inputs.dhi-username != ''
+        env:
+          DHI_USERNAME: ${{ inputs.dhi-username }}
+          DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
+        run: .ci/share/dhi-login.sh podman
+
+      # docker load keeps the OCI archive as it is, its zstd layers, index
+      # and attestations, only in Docker's containerd image store: the
+      # default for a fresh install of Docker 29, as the runner's is.
+      - name: Check Docker keeps its images in the containerd store
+        if: matrix.engine == 'docker'
+        run: |
+          status=$(docker info -f '{{json .DriverStatus}}')
+          if [[ "${status}" != *'["driver-type","io.containerd.snapshotter.v1"]'* ]]; then
+            echo "Docker is not on its containerd image store (driver status ${status}), which docker load below needs" >&2
+            exit 1
+          fi
+
+      # Docker loads the archive itself, under the name the build's -t gave
+      # it, which is IMAGE: skopeo's docker-daemon: transport refuses a zstd
+      # layer, and every layer of a Docker Hardened Image is one. Podman
+      # takes it through skopeo, into containers-storage.
+      - name: Load the image under test
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          image=$(just --evaluate IMAGE)
+          case "${ENGINE}" in
+            docker) docker load -i /tmp/image.tar ;;
+            podman)
+              skopeo --version
+              skopeo copy "oci-archive:/tmp/image.tar" "containers-storage:${image}"
+              ;;
+            *) echo "unknown engine ${ENGINE}" >&2; exit 1 ;;
+          esac
+          "${ENGINE}" image inspect "${image}" >/dev/null
+          "${ENGINE}" --version
+
+      - name: Acceptance suite
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: just acceptance
+
+      - name: Log out of dhi.io
+        if: always() && inputs.dhi-username != ''
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: '"${ENGINE}" logout dhi.io'
+
+  scan:
+    name: scan
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read # ask GitHub whether a published image the registry refuses is absent or private
+      security-events: write # upload the findings to code scanning, from main only
+    # mise exec, which is a recipe's shell, installs every tool missing from
+    # the caller's mise.toml. Off, so nothing installs what the mise step
+    # below leaves out.
+    env:
+      MISE_AUTO_INSTALL: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A step's `uses: ./` and a recipe's .ci/ both resolve against the
+      # caller's checkout, so this workflow's own commit goes in there.
+      - name: Check out pisati-platform/ci at this workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ci
+          persist-credentials: false
+
+      # Before the pin check, which needs the caller's pinned Go, and only
+      # what the scan runs: Go for the pin check and ci's tools, just for
+      # the recipe, Trivy, grype for an image that says ID=dhi, and cosign,
+      # which verifies Docker's VEX document for the Containerfile's final
+      # stage's base, when it is a dhi.io image. An install runs code from
+      # outside the repository, and this job can dismiss code scanning
+      # alerts.
+      - id: mise
+        continue-on-error: true
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          install_args: core:go aqua:casey/just aqua:aquasecurity/trivy aqua:anchore/grype aqua:sigstore/cosign
+
+      # Without mise-versions.jdx.dev, as the first job's second try says why.
+      - name: Install the tools again, asking GitHub directly
+        if: steps.mise.outcome == 'failure'
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          install_args: core:go aqua:casey/just aqua:aquasecurity/trivy aqua:anchore/grype aqua:sigstore/cosign
+        env:
+          MISE_USE_VERSIONS_HOST: "false"
+
+      # mise installs a name that mise.toml does not declare, or declares
+      # under another name, at its latest version, and succeeds. So that a
+      # scan never runs a Trivy, a grype or a cosign the caller did not pin,
+      # each must be the caller's, at the one version it names.
+      - name: Check the caller's mise.toml pins each tool installed above
+        run: |
+          current=$(mise ls --current --json)
+          for tool in go aqua:casey/just aqua:aquasecurity/trivy aqua:anchore/grype aqua:sigstore/cosign; do
+            if ! jq -e --arg tool "${tool}" \
+              '.[$tool] // [] | any(.installed and .version == .requested_version)' \
+              <<<"${current}" >/dev/null; then
+              echo "mise.toml must pin ${tool} to one version, under exactly that name" >&2
+              exit 1
+            fi
+          done
+
+      # `just setup` would otherwise check .ci out again at whatever commit
+      # the caller's workflows pin, and lint with that one. ci's tools build
+      # as ci's own module, since Go maps no ./.ci/ path into a caller's
+      # module, and run from the caller's root, so -dir's default is its.
+      - name: Check the caller pins this commit of pisati-platform/ci
+        if: github.repository != 'pisati-platform/ci'
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          go -C .ci build -o "${GITHUB_WORKSPACE}/.ci/bin/" ./cmd/...
+          .ci/bin/pisati-pin -expect "${WORKFLOW_SHA}"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: /tmp
+
+      # Fails only on what the published image does not already have. Every
+      # finding, blocking or not, lands on the run's summary page. When the
+      # registry refuses to show the published image, pisati-scan asks
+      # GitHub, through gh and this job's token, whether it is absent,
+      # private, or public and failing. Only gh gets the token: trivy,
+      # grype, skopeo and cosign run without it, and DHI's VEX document is
+      # fetched anonymously, or by gh, with the token, once GitHub's raw
+      # site has failed every try. When that document does not verify, gh
+      # lists, with the token, the commits that last changed it, to find
+      # the newest one that does.
+      - name: Vulnerability scan
+        env:
+          ARCHIVE: /tmp/image.tar
+          GH_TOKEN: ${{ github.token }}
+        run: just scan
+
+      # Main's findings as code scanning alerts, which close by themselves once
+      # a later scan stops finding them. Even when the scan failed, so a finding
+      # that reached main is on record. Never from a pull request: GitHub would
+      # then add its own check comparing the PR with main, a second gate
+      # measured against something other than what is published. The scan job
+      # does validate the SARIF on every pull request, and fails on a file code
+      # scanning would refuse, so main's upload does not fail where a PR passed.
+      - name: Upload the findings to code scanning
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: /tmp/image.tar.sarif
+          # Whichever scanner wrote it: an image's alerts stay under one
+          # category when its base moves to Docker's own model
+          category: scan-${{ matrix.arch }}

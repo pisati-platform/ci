@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# The fixture with something at /usr/bin/dpkg: BusyBox's musl build, as the
+# shell mutant uses it. no-package-manager looks for the name, whatever
+# the binary there does.
+
+# The Go fixture, which the test builds and passes in
+ARG FIXTURE
+
+FROM docker.io/library/busybox:1.38.0-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c AS busybox
+
+FROM ${FIXTURE}
+COPY --from=busybox /bin/busybox /usr/bin/dpkg

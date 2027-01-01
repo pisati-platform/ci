@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# The fixture with a shell at /bin/sh: BusyBox's musl build, which is
+# static and so runs anywhere.
+
+# The Go fixture, which the test builds and passes in
+ARG FIXTURE
+
+FROM docker.io/library/busybox:1.38.0-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c AS busybox
+
+FROM ${FIXTURE}
+# /bin is a link to usr/bin in the fixture, so this lands at /usr/bin/sh
+COPY --from=busybox /bin/busybox /bin/sh
