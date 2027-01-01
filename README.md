@@ -1806,6 +1806,9 @@ What these gates do not catch, each known and accepted:
   code scanning alerts for a person to read.
 - **`lookups` goes quietly green if Renovate rewords its dashboard.** It
   looks for the sentence Renovate lists failed lookups under.
+- **A pull request from a fork cannot pass `app-check.yml`** where the
+  Containerfile builds from `dhi.io`: a fork's run gets no login for it. A
+  maintainer opens the commits again from a branch in the repository.
 - **The publish rehearsal is tied to one repository name,**
   `pisati-platform/rehearsal`, which has to be made again to rehearse.
 - **`pisati-token-leak` and `pisati-ci-checkout` are not called by any
