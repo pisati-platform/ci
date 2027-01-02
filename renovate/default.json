@@ -1,10 +1,10 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:best-practices"],
+  "extends": ["config:best-practices", ":semanticCommitTypeAll(chore)"],
   "ignorePresets": ["security:minimumReleaseAgeNpm"],
   "prHourlyLimit": 0,
   "prConcurrentLimit": 0,
-  "semanticCommits": "disabled",
+  "semanticCommits": "enabled",
   "rebaseWhen": "conflicted",
   "automerge": true,
   "automergeType": "pr",
@@ -14,7 +14,8 @@
   "description": [
     "ignorePaths replaces config:best-practices's list rather than merging with it, so the list is restated: it is the one Renovate 45.1.0's :ignoreModulesAndTests preset gives (lib/config/presets/internal/default.preset.ts, lines 306-317), without **/test/** and **/tests/**. Test folders are read, so that a dependency a test uses, such as a test module's go.mod, gets updates like any other. A repository that must keep one ignored names it in its own renovate.json, as pisati-platform/pisati does for test/acceptance.",
     "postUpdateOptions turns on go mod tidy after each Go module update, so go.sum loses the lines only the old version needed, which go mod tidy -diff in just lint refuses. Only the gomod manager reads gomodTidy. It is set here and not in a gomod packageRule because Renovate takes a branch's artifact options from its first update alone (lib/workers/repository/updates/generate.ts), and in the toolchain group that is often a mise tool: a gomod rule's option would then never reach go.mod. Renovate still skips the tidy on a major, which changes the import path and needs a person.",
-    "rebaseWhen is conflicted because the merge queue tests every pull request on top of the latest main. A pull request needs no rebase and rebuild each time main moves; only a conflict needs one."
+    "rebaseWhen is conflicted because the merge queue tests every pull request on top of the latest main. A pull request needs no rebase and rebuild each time main moves; only a conflict needs one.",
+    "Every pull request's title is a Conventional Commit, which the title check and release-please both read. semanticCommitTypeAll(chore) undoes the types config:best-practices gives by manager, where every Go module and every npm dependency is a fix: whether an update changes what a repository ships is for the repository to say. Its own renovate.json sets semanticCommitType to fix for those, which puts them in the release notes and makes a release, and every other update stays a chore."
   ],
   "ignorePaths": [
     "**/node_modules/**",
@@ -73,34 +74,13 @@
   ],
   "packageRules": [
     {
-      "description": "Subject prefix for the local toolchain: mise.toml, Go modules and npm packages. Kernel style, 'subsystem: short description', because these are commits on main like any other.",
-      "matchManagers": ["mise", "gomod", "npm"],
-      "commitMessagePrefix": "tools:"
-    },
-    {
-      "description": "Subject prefix for the github-actions manager's upgrades: the action pins and the reusable-workflow refs, pisati-platform/ci's among them.",
-      "matchManagers": ["github-actions"],
-      "commitMessagePrefix": "ci:"
-    },
-    {
-      "description": "Subject prefix for the build tools the shared regex managers above pin in workflows. A manager cannot carry commitMessagePrefix itself, and the github-actions rule does not reach a custom.regex upgrade.",
-      "matchManagers": ["custom.regex"],
-      "matchDepNames": ["moby/buildkit", "docker/buildkit-syft-scanner", "registry", "jdx/mise"],
-      "commitMessagePrefix": "ci:"
-    },
-    {
-      "description": "Subject prefix for a repository's image build inputs, wherever a Containerfile or Dockerfile appears. Kernel style, 'subsystem: short description', because these are commits on main like any other.",
-      "matchManagers": ["dockerfile"],
-      "commitMessagePrefix": "build:"
-    },
-    {
       "description": "ci's pin check refuses a repository whose pisati-platform/ci refs name more than one SHA, and a repository calls several reusable workflows on several lines. Every ref therefore has to move in one commit, so they share one group and one PR.",
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["pisati-platform/ci"],
       "groupName": "pisati-platform/ci"
     },
     {
-      "description": "A new major of pisati-platform/ci is a release that holds a commit with a Breaking-change: trailer, so a person approves it from the Dependency Dashboard. Minor releases keep automerging.",
+      "description": "A new major of pisati-platform/ci is a release that holds a breaking change, so a person approves it from the Dependency Dashboard. Minor releases keep automerging.",
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["pisati-platform/ci"],
       "matchUpdateTypes": ["major"],
