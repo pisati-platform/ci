@@ -17,6 +17,7 @@ func TestAssertPID1(t *testing.T) {
 
 	argv := []string{"/usr/local/bin/frankenphp", "run", "--config", "/etc/frankenphp/Caddyfile"}
 	argvJSON := `["/usr/local/bin/frankenphp","run","--config","/etc/frankenphp/Caddyfile"]`
+	alone := record(true, "PID 1 has no child process", "none", "none")
 	tests := []struct {
 		name     string
 		proc     fstest.MapFS
@@ -28,7 +29,7 @@ func TestAssertPID1(t *testing.T) {
 			name: "the-server-as-pid-1",
 			proc: fstest.MapFS{"1/comm": file("frankenphp\n"), "1/cmdline": file(frankenphpArgv)},
 			args: argv,
-			want: record(true, "PID 1 comm", "frankenphp", "frankenphp") + record(true, "PID 1 argv", argvJSON, argvJSON),
+			want: record(true, "PID 1 comm", "frankenphp", "frankenphp") + record(true, "PID 1 argv", argvJSON, argvJSON) + alone,
 		},
 		{
 			name:     "an-init-as-pid-1",
@@ -36,7 +37,7 @@ func TestAssertPID1(t *testing.T) {
 			args:     argv,
 			wantCode: 1,
 			want: record(false, "PID 1 comm", "frankenphp", "docker-init") +
-				record(false, "PID 1 argv", argvJSON, `["/sbin/docker-init","--","/usr/local/bin/frankenphp"]`),
+				record(false, "PID 1 argv", argvJSON, `["/sbin/docker-init","--","/usr/local/bin/frankenphp"]`) + alone,
 		},
 		{
 			// The right binary, run with other arguments: only the whole
@@ -46,7 +47,7 @@ func TestAssertPID1(t *testing.T) {
 			args:     []string{"/usr/local/bin/frankenphp", "run", "--config", "/etc/frankenphp/Other"},
 			wantCode: 1,
 			want: record(true, "PID 1 comm", "frankenphp", "frankenphp") +
-				record(false, "PID 1 argv", `["/usr/local/bin/frankenphp","run","--config","/etc/frankenphp/Other"]`, argvJSON),
+				record(false, "PID 1 argv", `["/usr/local/bin/frankenphp","run","--config","/etc/frankenphp/Other"]`, argvJSON) + alone,
 		},
 		{
 			// comm is the executable's name cut to 15 bytes
@@ -54,7 +55,7 @@ func TestAssertPID1(t *testing.T) {
 			proc: fstest.MapFS{"1/comm": file("librespeed-boot\n"), "1/cmdline": file("/usr/local/bin/librespeed-bootstrap\x00")},
 			args: []string{"/usr/local/bin/librespeed-bootstrap"},
 			want: record(true, "PID 1 comm", "librespeed-boot", "librespeed-boot") +
-				record(true, "PID 1 argv", `["/usr/local/bin/librespeed-bootstrap"]`, `["/usr/local/bin/librespeed-bootstrap"]`),
+				record(true, "PID 1 argv", `["/usr/local/bin/librespeed-bootstrap"]`, `["/usr/local/bin/librespeed-bootstrap"]`) + alone,
 		},
 		{
 			// Slashes kept, non-ASCII escaped, and
@@ -63,7 +64,31 @@ func TestAssertPID1(t *testing.T) {
 			proc:     fstest.MapFS{"1/comm": file("x\n"), "1/cmdline": file("/x\x00caf\xc3\xa9 <&>\x00\xff\"\\\x00")},
 			args:     []string{"/x"},
 			wantCode: 1,
-			want:     record(true, "PID 1 comm", "x", "x") + record(false, "PID 1 argv", `["/x"]`, "[\"/x\",\"caf\\u00e9 <&>\",\"\\ufffd\\\"\\\\\"]"),
+			want:     record(true, "PID 1 comm", "x", "x") + record(false, "PID 1 argv", `["/x"]`, "[\"/x\",\"caf\\u00e9 <&>\",\"\\ufffd\\\"\\\\\"]") + alone,
+		},
+		{
+			name: "a-child",
+			proc: fstest.MapFS{
+				"1/comm": file("frankenphp\n"), "1/cmdline": file(frankenphpArgv), "1/status": file("PPid:\t0\n"),
+				"7/comm": file("worker\n"), "7/status": file("Name:\tworker\nPPid:\t1\n"),
+			},
+			args:     argv,
+			wantCode: 1,
+			want: record(true, "PID 1 comm", "frankenphp", "frankenphp") + record(true, "PID 1 argv", argvJSON, argvJSON) +
+				record(false, "PID 1 has no child process", "none", "7 worker"),
+		},
+		{
+			// The engine starts the health check and the probe itself, so
+			// neither has a parent in the container. 12 ended before its
+			// status was read.
+			name: "processes-the-engine-ran",
+			proc: fstest.MapFS{
+				"1/comm": file("frankenphp\n"), "1/cmdline": file(frankenphpArgv),
+				"9/comm": file("health\n"), "9/status": file("PPid:\t0\n"),
+				"12/comm": file("gone\n"),
+			},
+			args: argv,
+			want: record(true, "PID 1 comm", "frankenphp", "frankenphp") + record(true, "PID 1 argv", argvJSON, argvJSON) + alone,
 		},
 		{
 			name:     "no-comm",

@@ -35,7 +35,8 @@
 //     /run and /var/tmp, unless --read-only-tmpfs=false is given, which it
 //     does not report;
 //   - pid1: PID 1's comm is the file name of Config.PID1's first word, as
-//     the kernel cuts it to 15 bytes, and its whole argv is Config.PID1;
+//     the kernel cuts it to 15 bytes, its whole argv is Config.PID1, and
+//     it has no child process;
 //   - no-shell: nothing is at /bin/sh, /bin/bash or /bin/dash, and a path
 //     the probe may not look up counts as one that is there;
 //   - no-package-manager: no dpkg, apt, apk, rpm, dnf, microdnf or yum is
