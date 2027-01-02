@@ -1980,11 +1980,11 @@ const (
 	stageName    = "      - name: Merge the architectures into one index under a staging tag\n"
 	attestStep   = "      - uses: actions/attest@"
 	verifyName   = "      - name: Verify the index's attestation\n"
-	promoteName  = "      - name: Tag the attested index with the version and latest\n"
+	promoteName  = "      - name: Tag the attested index with the version and the published tag\n"
 	movedName    = "      - name: Say that the tags did not move\n"
-	targetName   = "      - name: Choose where to publish\n"
-	rehearseName = "      - name: Refuse a rehearsal in any other repository\n"
-	gateName     = "      - name: Refuse anything but the daily slot or a manual run on main\n"
+	loginStep    = "      - uses: docker/login-action@"
+	releasedName = "      - name: Refuse a push that is not this version's release\n"
+	gateName     = "      - name: Refuse anything but a push, the daily slot or a manual run on main\n"
 	checkName    = "      - name: Check both tags are the attested index as users pull them\n"
 	gate         = "steps.decide.outputs.publish == 'true'"
 )
@@ -2007,7 +2007,7 @@ func TestPublishAttestsBeforePromote(t *testing.T) {
 	const (
 		staging     = `            -t "${IMAGE}:${VERSION}-staging" \` + "\n"
 		version     = "            -t \"${IMAGE}:${VERSION}\"\n"
-		latest      = "            -t \"${IMAGE}:latest\"\n"
+		latest      = "            -t \"${IMAGE}:${PUBLISHED_TAG}\"\n"
 		digest      = "          DIGEST: ${{ steps.merge.outputs.digest }}\n"
 		signer      = " --signer-workflow pisati-platform/ci/.github/workflows/app-publish.yml"
 		onGate      = "        if: " + gate + "\n"
@@ -2036,8 +2036,8 @@ func TestPublishAttestsBeforePromote(t *testing.T) {
 		"latest staged by a quoted --tag=":                     strings.Replace(publish, staging, staging+`            "--tag=${IMAGE}:latest" \`+"\n", 1),
 		"a tag behind an @ in an expansion":                    replaceAfter(publish, pushName, "          done\n", "          done\n          "+from+` "docker://${IMAGE//@/}:${T}"`+"\n"),
 		"a tag behind an @ in a reference":                     replaceAfter(publish, pushName, "          done\n", "          done\n          "+from+` "docker://${IMAGE}@x:latest"`+"\n"),
-		"a write appended to the choice of image":              strings.Replace(publish, notReferences["target"][1]+"\n", notReferences["target"][1]+"; "+from+` "docker://${IMAGE}:latest"`+"\n", 1),
-		"the decision's read moved past a push":                replaceAfter(publish, verifyName, "        run: |\n", "        run: |\n          published=$(.ci/bin/pisati-published-revision \"${IMAGE}:latest\")\n"),
+		"the decision's read moved past a push":                replaceAfter(publish, verifyName, "        run: |\n", "        run: |\n          published=$(.ci/bin/pisati-published-revision \"${IMAGE}:${PUBLISHED_TAG}\")\n"),
+		"the published tag staged before attesting":            strings.Replace(publish, staging, staging+`            -t "${IMAGE}:${PUBLISHED_TAG}" \`+"\n", 1),
 		"promoted before verifying":                            moveStep(publish, promoteName, verifyName),
 		"promoted before attesting":                            moveStep(publish, promoteName, attestStep),
 		"verified before attesting":                            moveStep(publish, verifyName, attestStep),
@@ -2049,14 +2049,14 @@ func TestPublishAttestsBeforePromote(t *testing.T) {
 		"never verified":                                       replaceAfter(publish, verifyName, "gh attestation verify", "gh attestation download"),
 		"verified for any signer":                              replaceAfter(publish, verifyName, signer, ""),
 		"verified from any ref":                                replaceAfter(publish, verifyName, " --source-ref refs/heads/main", ""),
-		"verified for any repository":                          replaceAfter(publish, verifyName, "          REPO: ${{ github.repository }}\n", "          REPO: pisati-platform/rehearsal\n"),
+		"verified for any repository":                          replaceAfter(publish, verifyName, "          REPO: ${{ github.repository }}\n", "          REPO: pisati-platform/other\n"),
 		"another digest attested":                              strings.Replace(publish, "subject-digest: ${{ steps.merge.outputs.digest }}", "subject-digest: ${{ steps.merge.outputs.amd64 }}", 1),
 		"another digest verified":                              replaceAfter(publish, verifyName, digest, "          DIGEST: ${{ steps.merge.outputs.amd64 }}\n"),
 		"another digest promoted":                              replaceAfter(publish, promoteName, digest, "          DIGEST: ${{ steps.merge.outputs.amd64 }}\n"),
 		"another source promoted":                              strings.Replace(publish, `args+=("${IMAGE}@${DIGEST}")`, `args+=("${IMAGE}@$(cat /tmp/digest-amd64)")`, 1),
 		"the extra tag staged before attesting":                strings.Replace(publish, staging, staging+`            -t "${IMAGE}:${EXTRA}" \`+"\n", 1),
 		"the extra tag pushed before attesting":                replaceAfter(publish, pushName, "          done\n", "          done\n          "+from+` "docker://${IMAGE}:${EXTRA}"`+"\n"),
-		"latest left out of the promotion":                     strings.Replace(publish, version+latest, version, 1),
+		"the published tag left out of the promotion":          strings.Replace(publish, version+latest, version, 1),
 		"the version left out of the promotion":                strings.Replace(publish, version+latest, latest, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -2075,10 +2075,10 @@ var (
 	// tagArg is a -t or --tag argument and the reference it names, either
 	// quoted or not, given as the next word or after an =.
 	tagArg = regexp.MustCompile(`(?:^|[\s(])['"]?(?:-t|--tag)(?:['"]?\s+['"]?|=['"]?)([^"'\s]+)`)
-	// publicTag is the version's tag or latest, however the version is
-	// written, with the suffix, if any, that makes it the staging tag or
+	// publicTag is the version's tag, the published tag or latest, however
+	// the version is written, with the suffix, if any, that makes it the staging tag or
 	// an architecture's.
-	publicTag = regexp.MustCompile(`:(?:latest|\$\{VERSION\}|\$VERSION|\$\{\{ *steps\.version\.outputs\.version *\}\})(-staging|-\$\{arch\})?`)
+	publicTag = regexp.MustCompile(`:(?:latest|\$\{PUBLISHED_TAG\}|\$\{VERSION\}|\$VERSION|\$\{\{ *steps\.version\.outputs\.version *\}\})(-staging|-\$\{arch\})?`)
 )
 
 // imageRef is a reference skopeo reads or writes, or one built on IMAGE
@@ -2094,17 +2094,10 @@ var unmovedRef = regexp.MustCompile(`^(?:docker://)?(?:\$\{IMAGE\}|\$IMAGE)` +
 
 // notReferences are the lines before the promotion that may name the image
 // otherwise than unmovedRef allows, each matched as the whole line, in the
-// step with that id alone: the refusal of the rehearsal's image, which
-// compares it with that name, the decision's read of the commit latest was
-// built from, and the choice of where to publish, which names the image
-// but no tag of it.
+// step with that id alone: the decision's read of the commit the published
+// tag was built from.
 var notReferences = map[string][]string{
-	"rehearsal-image": {`if [ "${IMAGE}" = ghcr.io/pisati-platform/rehearsal ] && [ "${REHEARSE}" != true ]; then`},
-	"decide":          {`published=$(.ci/bin/pisati-published-revision "${IMAGE}:latest")`},
-	"target": {
-		`echo "image=localhost:5000/${IMAGE#*/}" >> "${GITHUB_OUTPUT}"`,
-		`echo "image=${IMAGE}" >> "${GITHUB_OUTPUT}"`,
-	},
+	"decide": {`published=$(.ci/bin/pisati-published-revision "${IMAGE}:${PUBLISHED_TAG}")`},
 }
 
 // unmoved reports whether ref, a docker:// reference or one built on
@@ -2155,7 +2148,7 @@ func attestsBeforePromote(workflow string) error {
 		{"tag the index <version>-staging", tagsWith("-staging")},
 		{"run actions/attest", isUses("actions/attest")},
 		{"run gh attestation verify", contains("gh attestation verify")},
-		{"tag latest", tagsWith(":latest")},
+		{"tag the published tag", tagsWith(":${PUBLISHED_TAG}")},
 	} {
 		found := stepsWhere(st, s.f)
 		if len(found) != 1 {
@@ -2214,8 +2207,8 @@ func attestsBeforePromote(workflow string) error {
 	if tagged(":${EXTRA}") {
 		count++
 	}
-	if len(promoted) != count || !tagged(":${VERSION}") || !tagged(":latest") {
-		return fmt.Errorf("line %d promotes to %q, want the version's tag and latest, and the extra tag at most besides", st[promote][0].n, promoted)
+	if len(promoted) != count || !tagged(":${VERSION}") || !tagged(":${PUBLISHED_TAG}") {
+		return fmt.Errorf("line %d promotes to %q, want the version's tag and the published tag, and the extra tag at most besides", st[promote][0].n, promoted)
 	}
 
 	id := value(st[stage], "id")
@@ -2442,7 +2435,7 @@ func promotesOnlyTheDigest(t *testing.T, workflow string) error {
 	)
 	sum := sha256.Sum256([]byte(index))
 	digest := "sha256:" + hex.EncodeToString(sum[:])
-	args := "-t " + image + ":1.2.3 -t " + image + ":latest " + image + "@" + digest
+	args := "-t " + image + ":1.2.3 -t " + image + ":next " + image + "@" + digest
 	dry := "buildx imagetools create --dry-run " + args + "\n"
 	for _, tt := range []struct {
 		name, would, calls, output string
@@ -2473,7 +2466,7 @@ func promotesOnlyTheDigest(t *testing.T, workflow string) error {
 		calls, output := filepath.Join(dir, "calls"), filepath.Join(dir, "output")
 		res := runStep(t, dir, strings.ReplaceAll(script, "/tmp/", dir+"/"),
 			"PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
-			"IMAGE="+image, "VERSION=1.2.3", "DIGEST="+digest, "CALLS="+calls, "WOULD="+filepath.Join(dir, "would"),
+			"IMAGE="+image, "VERSION=1.2.3", "PUBLISHED_TAG=next", "DIGEST="+digest, "CALLS="+calls, "WOULD="+filepath.Join(dir, "would"),
 			"DRY_FAILS="+dryFails, "GITHUB_OUTPUT="+output)
 		got, err := os.ReadFile(calls) //nolint:gosec // G304: the test's own temporary directory
 		if err != nil {
@@ -2509,13 +2502,8 @@ func TestPublishSaysWhenRerunningPublishes(t *testing.T) {
 		"said when nothing failed":                 strings.Replace(publish, cond, "        if: "+gate+" && steps.promote.outputs.moving != 'true'\n", 1),
 		"said only when the promotion was skipped": strings.Replace(publish, cond, "        if: failure() && "+gate+" && steps.promote.outcome == 'skipped'\n", 1),
 		"said before the promotion":                moveStep(publish, movedName, promoteName),
-		"no tags named":                            strings.Replace(publish, "::error::the public tags :${VERSION:-<version>} and :latest did not move.", "::error::no public tag moved.", 1),
+		"no tags named":                            strings.Replace(publish, "::error::the public tags :${VERSION:-<version>} and :${PUBLISHED_TAG} did not move.", "::error::no public tag moved.", 1),
 		"no word on when":                          strings.Replace(publish, `"Re-running the failed job publishes for a day after this run built its images, while their artifacts last," \`+"\n", "", 1),
-		// A rehearsal moved no public tag
-		"a rehearsal said as a publish": strings.Replace(publish, "          REHEARSE: ${{ inputs.rehearse }}\n        run: |\n          if [ \"${REHEARSE}\" = true ]; then\n            echo \"::error::the rehearsal",
-			"        run: |\n          if [ \"${REHEARSE}\" = true ]; then\n            echo \"::error::the rehearsal", 1),
-		"another input for a rehearsal": strings.Replace(publish, "          REHEARSE: ${{ inputs.rehearse }}\n        run: |\n          if [ \"${REHEARSE}\" = true ]; then\n            echo \"::error::the rehearsal",
-			"          REHEARSE: ${{ !inputs.rehearse }}\n        run: |\n          if [ \"${REHEARSE}\" = true ]; then\n            echo \"::error::the rehearsal", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2534,10 +2522,7 @@ func TestPublishSaysWhenRerunningPublishes(t *testing.T) {
 // runs on a failure once the decision was to publish and the promotion had
 // not begun to move the tags, and, run with bash, prints one error naming
 // the version's tag and latest and saying a re-run of the failed job
-// publishes for a day after the build. In a rehearsal, given its rehearse
-// input, the error names the rehearsal registry's tags instead, says a
-// rehearsal publishes nothing outside its job, and that a re-run
-// rehearses again while the artifacts last.
+// publishes for a day after the build.
 func saysWhenRerunningPublishes(t *testing.T, workflow string) error {
 	t.Helper()
 	st := publishSteps(workflow)
@@ -2558,23 +2543,11 @@ func saysWhenRerunningPublishes(t *testing.T, workflow string) error {
 	if err != nil {
 		return err
 	}
-	if !setsEnv(s, "REHEARSE", "${{ inputs.rehearse }}") {
-		return fmt.Errorf("line %d says the tags did not move with no REHEARSE: ${{ inputs.rehearse }} in its env", s[0].n)
-	}
-	for _, rehearse := range []string{"false", "true"} {
-		res := runStep(t, t.TempDir(), script, "VERSION=1.2.3", "REHEARSE="+rehearse)
-		out := string(res.Stdout)
-		want := []string{"::error::the public tags :1.2.3 and :latest did not move. ", "Re-running the failed job publishes for a day after this run built its images"}
-		if rehearse == "true" {
-			want = []string{
-				"::error::the rehearsal registry's tags :1.2.3 and :latest did not move, and a rehearsal publishes nothing outside its job. ",
-				"Re-running the failed job rehearses again for a day after this run built its images, while their artifacts last",
-			}
-		}
-		if res.Code != 0 || strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, want[0]) || !strings.Contains(out, want[1]) ||
-			(rehearse == "true" && strings.Contains(out, "public")) {
-			return fmt.Errorf("with VERSION=1.2.3 and REHEARSE=%s, the script exits %d and prints %q", rehearse, res.Code, out)
-		}
+	res := runStep(t, t.TempDir(), script, "VERSION=1.2.3", "PUBLISHED_TAG=next")
+	out := string(res.Stdout)
+	if res.Code != 0 || strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, "::error::the public tags :1.2.3 and :next did not move. ") ||
+		!strings.Contains(out, "Re-running the failed job publishes for a day after this run built its images") {
+		return fmt.Errorf("with VERSION=1.2.3, the script exits %d and prints %q", res.Code, out)
 	}
 	return nil
 }
@@ -2592,8 +2565,7 @@ const shellGolden = "app-publish-shell.golden.txt"
 // publish job runs from the gate on, but for the steps before the decision
 // that publish nothing, is exactly the script testdata keeps: the shell
 // that pushes, stages, verifies, promotes and checks is pinned, not
-// matched against patterns. The registry's pin is left to Renovate. A
-// change to that shell fails here with a diff until the golden file is
+// matched against patterns. A change to that shell fails here with a diff until the golden file is
 // rewritten on purpose with -update. Against app-publish.yml as it is,
 // then with each change below, and with each exit 1 in the job taken out,
 // which the check must refuse.
@@ -2635,10 +2607,7 @@ func TestPublishShellPinned(t *testing.T) {
 			"          done\n          "+from+" \"docker://ghcr.io/pisati-platform/librespeed:latest\"\n"),
 		"a write appended to the decision's read": strings.Replace(publish, notReferences["decide"][0]+"\n",
 			notReferences["decide"][0]+"; "+from+" \"docker://${IMAGE}:latest\"\n", 1),
-		"a write appended to the choice of image": strings.Replace(publish, notReferences["target"][1]+"\n",
-			notReferences["target"][1]+"; "+from+" \"docker://${IMAGE}:latest\"\n", 1),
 		"another version tag staged":                 strings.Replace(publish, `-t "${IMAGE}:${VERSION}-staging"`, `-t "${IMAGE}:${VERSION}-stage"`, 1),
-		"the registry's wait changed":                strings.Replace(publish, "--retry 10 --retry-delay 1", "--retry 3 --retry-delay 1", 1),
 		"a run-first step tagging latest early":      strings.Replace(publish, attestStep, sneak+attestStep, 1),
 		"a run-first step on the gate tagging early": strings.Replace(publish, attestStep, sneakOnGate+attestStep, 1),
 		"a named step tagging latest early":          strings.Replace(publish, attestStep, sneakNamed+attestStep, 1),
@@ -2679,34 +2648,6 @@ func TestPublishShellPinned(t *testing.T) {
 			}
 			if shellPinned(mutant, string(golden)) == nil {
 				t.Error("passes app-publish.yml with " + name)
-			}
-		})
-	}
-	// What Renovate does to the registry's pin: a new digest for the same
-	// version, and a new version with its digest. Each new value is made
-	// from the old one, so it differs whatever the workflow pins.
-	pin := registryManager.FindStringSubmatch(publish)
-	if pin == nil {
-		t.Fatal("app-publish.yml pins no registry image Renovate reads")
-	}
-	version, digest := pin[registryManager.SubexpIndex("currentValue")], pin[registryManager.SubexpIndex("currentDigest")]
-	moved := sha256.Sum256([]byte(digest))
-	newDigest := "sha256:" + hex.EncodeToString(moved[:])
-	for name, bump := range map[string]string{
-		"a digest Renovate moves":             "registry:" + version + "@" + newDigest,
-		"a version and digest Renovate moves": "registry:" + version + "1@" + newDigest,
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			bumped := strings.Replace(publish, "registry:"+version+"@"+digest, bump, 1)
-			if bumped == publish {
-				t.Fatal("the change changed nothing")
-			}
-			if registryManager.FindString(bumped) == "" {
-				t.Fatalf("Renovate would not read %s", bump)
-			}
-			if err := shellPinned(bumped, string(golden)); err != nil {
-				t.Errorf("refuses app-publish.yml with the registry at %s: %v", bump, err)
 			}
 		})
 	}
@@ -2833,8 +2774,6 @@ func TestPublishShellReadsEveryForm(t *testing.T) {
 		job   = "jobs:\n  publish:\n"
 		steps = "    steps:\n" +
 			"      - name: Gate\n        run: |\n          case \"${EVENT}\" in\n            schedule | workflow_dispatch) ;;\n          esac\n" +
-			"      - name: Template\n        id: rehearsal-image\n        run: echo template\n" +
-			"      - name: Rehearse\n        id: rehearse\n        run: echo rehearse\n" +
 			"      - name: Pin\n        id: pin\n        run: echo pin\n" +
 			"      - name: Source\n        id: version-source\n        run: echo source\n" +
 			"      - name: Decide\n        id: decide\n        run: echo decide\n"
@@ -2842,7 +2781,7 @@ func TestPublishShellReadsEveryForm(t *testing.T) {
 		none   = "== workflow env names ==\n(none)\n== workflow defaults ==\n(none)\n" +
 			"== publish job env ==\n(none)\n== publish job defaults ==\n(none)\n" + noMise
 		gate = "== Gate ==\nrun:\ncase \"${EVENT}\" in\n  schedule | workflow_dispatch) ;;\nesac\n" +
-			"== Template ==\nrun:\necho template\n== Rehearse ==\nrun:\necho rehearse\n== Pin ==\nrun:\necho pin\n" +
+			"== Pin ==\nrun:\necho pin\n" +
 			"== Source ==\nrun:\necho source\n== Decide ==\nrun:\necho decide\n"
 		mise = "      - uses: jdx/mise-action@x\n        with:\n          install_args: core:go\n          env: \"false\"\n"
 	)
@@ -2934,10 +2873,6 @@ func shellPinned(workflow, golden string) error {
 	return nil
 }
 
-// pinnedRegistry stands in, in the pinned shell, for the registry image's
-// version and digest, which Renovate moves.
-const pinnedRegistry = "registry:<version>@<digest>"
-
 // publishShell returns what bash runs in the publish job's pinned steps,
 // and everything that shapes how it runs: the names of the workflow's
 // env, whose one value Renovate moves; the workflow's defaults; the
@@ -2947,11 +2882,9 @@ const pinnedRegistry = "registry:<version>@<digest>"
 // sets one, and its run: script as written, its indent taken off. An env
 // entry such as BASH_ENV, which bash expands before the script, or PATH,
 // and a defaults shell, can each change what a script does without a line
-// of it changing. The pinned steps are the gate, the refusal of the
-// rehearsal's image, the refusal of a rehearsal elsewhere, the
-// build of ci's tools, which every step from the decision on runs, and
-// every step from the decision on. The registry image's version and digest are
-// replaced by pinnedRegistry. A step in that range that neither runs a
+// of it changing. The pinned steps are the gate, the refusal of two
+// inputs for one tag, the build of ci's tools, which every step from the
+// decision on runs, and every step from the decision on. A step in that range that neither runs a
 // script nor uses an action, a script in a step with no name, a block
 // scalar other than |, and an env or defaults written on one line are
 // errors, never skipped.
@@ -3015,17 +2948,15 @@ func publishShell(workflow string) (string, error) {
 	}
 	decide := stepsWhere(st, id("decide"))
 	gate := stepsWhere(st, contains("schedule | workflow_dispatch)"))
-	template := stepsWhere(st, id("rehearsal-image"))
-	rehearse := stepsWhere(st, id("rehearse"))
 	pin := stepsWhere(st, id("pin"))
 	source := stepsWhere(st, id("version-source"))
-	if len(decide) != 1 || len(gate) != 1 || len(template) != 1 || len(rehearse) != 1 || len(pin) != 1 || len(source) != 1 {
-		return "", fmt.Errorf("%d decide steps, %d gate steps, and %d, %d, %d and %d steps with id rehearsal-image, rehearse, pin and version-source; want one of each",
-			len(decide), len(gate), len(template), len(rehearse), len(pin), len(source))
+	if len(decide) != 1 || len(gate) != 1 || len(pin) != 1 || len(source) != 1 {
+		return "", fmt.Errorf("%d decide steps, %d gate steps, and %d and %d steps with id pin and version-source; want one of each",
+			len(decide), len(gate), len(pin), len(source))
 	}
 	key := func(l line) string { return strings.TrimPrefix(strings.TrimSpace(l.text), "- ") }
 	for i, s := range st {
-		if i != gate[0] && i != template[0] && i != rehearse[0] && i != pin[0] && i != source[0] && i < decide[0] {
+		if i != gate[0] && i != pin[0] && i != source[0] && i < decide[0] {
 			continue
 		}
 		// The step's own keys, at its key column: an env entry named run
@@ -3091,7 +3022,7 @@ func publishShell(workflow string) (string, error) {
 			b.WriteString(r + "\n")
 		}
 	}
-	return registryPin.ReplaceAllString(b.String(), pinnedRegistry), nil
+	return b.String(), nil
 }
 
 // envName is the name of an environment variable an env: may set.
@@ -3104,10 +3035,6 @@ func stepMapping(step []line, key string) ([]string, error) {
 	first[0].text = strings.Replace(first[0].text, "- ", "  ", 1)
 	return mappingOf(first, indent(first[0].text), key)
 }
-
-// registryPin is the registry image's version and digest as the shell
-// names them.
-var registryPin = regexp.MustCompile(`registry:[0-9.]+@sha256:[a-f0-9]{64}`)
 
 // lineDiff returns the lines that differ between want and got, each with
 // its number in want or got: "-" for a line only want has, "+" for one only
@@ -3146,303 +3073,9 @@ func lineDiff(want, got string) string {
 	return out.String()
 }
 
-// TestRehearseStillDecides checks that a rehearsal runs app-publish.yml's
-// gate and its decision as any publish does. Neither step, nor the job, is
-// conditional on rehearse, and the decision reads the image the caller
-// names, so a rehearsal runs only from the daily slot or the manual run on
-// main, and decides against ghcr.io. Against app-publish.yml as it is, then
-// with each broken, which the check must refuse.
-func TestRehearseStillDecides(t *testing.T) {
-	t.Parallel()
-	publish := readWorkflows(t)["app-publish.yml"]
-	if err := decidesForReal(publish); err != nil {
-		t.Errorf("app-publish.yml: %v", err)
-	}
-	const (
-		decide = "        id: decide\n"
-		skip   = "        if: ${{ !inputs.rehearse }}\n"
-	)
-	for name, mutant := range map[string]string{
-		"the decision skipped in a rehearsal": strings.Replace(publish, decide, decide+skip, 1),
-		"the decision told of a rehearsal":    replaceAfter(publish, decide, "        env:\n", "        env:\n          REHEARSE: ${{ inputs.rehearse }}\n"),
-		"a decision against another image":    replaceAfter(publish, decide, "          IMAGE: ${{ inputs.image }}\n", "          IMAGE: ${{ steps.target.outputs.image }}\n"),
-		"the gate skipped in a rehearsal":     strings.Replace(publish, gateName, gateName+skip, 1),
-		"the job skipped in a rehearsal":      strings.Replace(publish, "    name: publish\n", "    name: publish\n    if: ${{ !inputs.rehearse }}\n", 1),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if mutant == publish {
-				t.Fatal("the change changed nothing")
-			}
-			if decidesForReal(mutant) == nil {
-				t.Error("passes app-publish.yml with " + name)
-			}
-		})
-	}
-}
-
-// decidesForReal returns an error if the publish job's own if:, its gate
-// step or its decide step mentions rehearse, or the decide step reads
-// another image than the caller's.
-func decidesForReal(workflow string) error {
-	job := jobsOf(linesOf(workflow))["publish"]
-	for _, l := range job {
-		if indent(l.text) == 4 && strings.HasPrefix(strings.TrimSpace(l.text), "if:") && strings.Contains(l.text, "rehearse") {
-			return fmt.Errorf("line %d makes the job conditional on rehearse", l.n)
-		}
-	}
-	st := steps(job)
-	gate := stepsWhere(st, contains("schedule | workflow_dispatch)"))
-	decide := stepsWhere(st, func(l line) bool { return strings.TrimSpace(l.text) == "id: decide" })
-	if len(gate) != 1 || len(decide) != 1 {
-		return fmt.Errorf("%d gate steps and %d decide steps, want one of each", len(gate), len(decide))
-	}
-	for _, i := range []int{gate[0], decide[0]} {
-		if j := slices.IndexFunc(st[i], contains("rehearse")); j >= 0 {
-			return fmt.Errorf("line %d: the step from line %d mentions rehearse", st[i][j].n, st[i][0].n)
-		}
-	}
-	d := st[decide[0]]
-	script, err := runScript(d)
-	if err != nil {
-		return err
-	}
-	if got := value(d, "IMAGE"); got != "${{ inputs.image }}" || !strings.Contains(script, `pisati-published-revision "${IMAGE}:latest"`) {
-		return fmt.Errorf("line %d decides against %q, not the caller's image", d[0].n, got)
-	}
-	return nil
-}
-
-// TestRehearsePublishesInsideTheJob checks that with rehearse set,
-// app-publish.yml writes only to the registry it starts, never to ghcr.io.
-// It logs in to ghcr.io only when not rehearsing; every step after the
-// decision takes the image it writes from the one step that chooses where
-// to publish; and that step, run with bash, chooses
-// localhost:5000/<path of image> in a rehearsal and the caller's image
-// otherwise. Against app-publish.yml as it is, then with each broken,
-// which the check must refuse.
-func TestRehearsePublishesInsideTheJob(t *testing.T) {
-	t.Parallel()
-	publish := readWorkflows(t)["app-publish.yml"]
-	if err := publishesInside(t, publish); err != nil {
-		t.Errorf("app-publish.yml: %v", err)
-	}
-	const (
-		target = "          IMAGE: ${{ steps.target.outputs.image }}\n"
-		input  = "          IMAGE: ${{ inputs.image }}\n"
-	)
-	for name, mutant := range map[string]string{
-		"a ghcr.io login in a rehearsal":      strings.Replace(publish, " && !inputs.rehearse\n        with:\n          registry: ghcr.io\n", "\n        with:\n          registry: ghcr.io\n", 1),
-		"a rehearsal to ghcr.io":              strings.Replace(publish, `image=localhost:5000/${IMAGE#*/}`, `image=${IMAGE}`, 1),
-		"a rehearsal under the image's host":  strings.Replace(publish, `image=localhost:5000/${IMAGE#*/}`, `image=localhost:5000/${IMAGE}`, 1),
-		"a publish to the rehearsal registry": strings.Replace(publish, `if [ "${REHEARSE}" = true ]; then`, `if true; then`, 1),
-		"the choice blind to rehearse":        replaceAfter(publish, targetName, "          REHEARSE: ${{ inputs.rehearse }}\n", "          REHEARSE: true\n"),
-		"the arches pushed to the input":      replaceAfter(publish, "      - name: Push each tested architecture\n", target, input),
-		"the index staged on the input":       replaceAfter(publish, stageName, target, input),
-		"the attestation for the input":       strings.Replace(publish, "subject-name: ${{ steps.target.outputs.image }}", "subject-name: ${{ inputs.image }}", 1),
-		"the input promoted":                  replaceAfter(publish, promoteName, target, input),
-		"the input checked":                   replaceAfter(publish, checkName, target, input),
-		"a push to ghcr.io by name":           strings.Replace(publish, `"docker://${IMAGE}:${VERSION}-${arch}"`, `"docker://ghcr.io/pisati-platform/rehearsal:${VERSION}-${arch}"`, 1),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if mutant == publish {
-				t.Fatal("the change changed nothing")
-			}
-			if publishesInside(t, mutant) == nil {
-				t.Error("passes app-publish.yml with " + name)
-			}
-		})
-	}
-}
-
-// publishesInside returns an error unless the publish job's ghcr.io login
-// runs only without rehearse, no line after the decision names ghcr.io but
-// that login's registry, no step after the decision but the one with id
-// target names inputs.image, every IMAGE or subject-name after it is that
-// step's output, and that step's script, run with bash, writes the image
-// to publish to as GitHub Actions reads a step's outputs.
-func publishesInside(t *testing.T, workflow string) error {
-	t.Helper()
-	st := publishSteps(workflow)
-	login := stepsWhere(st, func(l line) bool { return strings.TrimSpace(l.text) == "registry: ghcr.io" })
-	decide := stepsWhere(st, func(l line) bool { return strings.TrimSpace(l.text) == "id: decide" })
-	target := stepsWhere(st, func(l line) bool { return strings.TrimSpace(l.text) == "id: target" })
-	if len(login) != 1 || len(decide) != 1 || len(target) != 1 {
-		return fmt.Errorf("%d ghcr.io logins, %d decide steps and %d target steps, want one of each", len(login), len(decide), len(target))
-	}
-	if cond := value(st[login[0]], "if"); !strings.Contains(cond, "!inputs.rehearse") {
-		return fmt.Errorf("line %d logs in to ghcr.io on %q, in a rehearsal too", st[login[0]][0].n, cond)
-	}
-	for i := decide[0] + 1; i < len(st); i++ {
-		for _, l := range st[i] {
-			if strings.Contains(l.text, "ghcr.io") && (i != login[0] || strings.TrimSpace(l.text) != "registry: ghcr.io") {
-				return fmt.Errorf("line %d names ghcr.io, which a rehearsal would write to", l.n)
-			}
-		}
-		if i == target[0] {
-			continue
-		}
-		if j := slices.IndexFunc(st[i], contains("inputs.image")); j >= 0 {
-			return fmt.Errorf("line %d names inputs.image, which a rehearsal would write to", st[i][j].n)
-		}
-		for _, key := range []string{"IMAGE", "subject-name"} {
-			if got := value(st[i], key); got != "" && got != "${{ steps.target.outputs.image }}" {
-				return fmt.Errorf("the step from line %d sets %s to %q, not ${{ steps.target.outputs.image }}", st[i][0].n, key, got)
-			}
-		}
-	}
-	s := st[target[0]]
-	if got := value(s, "IMAGE"); got != "${{ inputs.image }}" {
-		return fmt.Errorf("line %d chooses from %q, not ${{ inputs.image }}", s[0].n, got)
-	}
-	if got := value(s, "REHEARSE"); got != "${{ inputs.rehearse }}" {
-		return fmt.Errorf("line %d chooses on %q, not ${{ inputs.rehearse }}", s[0].n, got)
-	}
-	script, err := runScript(s)
-	if err != nil {
-		return err
-	}
-	for _, tt := range []struct{ image, rehearse, want string }{
-		{image: "ghcr.io/pisati-platform/rehearsal", rehearse: "true", want: "localhost:5000/pisati-platform/rehearsal"},
-		{image: "ghcr.io/pisati-platform/rehearsal", rehearse: "false", want: "ghcr.io/pisati-platform/rehearsal"},
-		{image: "ghcr.io/pisati-platform/librespeed", rehearse: "false", want: "ghcr.io/pisati-platform/librespeed"},
-	} {
-		dir := t.TempDir()
-		res := runStep(t, dir, script, "IMAGE="+tt.image, "REHEARSE="+tt.rehearse, "GITHUB_OUTPUT="+filepath.Join(dir, "output"))
-		if res.Code != 0 {
-			return fmt.Errorf("with IMAGE=%s and REHEARSE=%s, the script exits %d: %s", tt.image, tt.rehearse, res.Code, res.Stderr)
-		}
-		out, err := os.ReadFile(filepath.Join(dir, "output")) //nolint:gosec // G304: the test's own temporary directory
-		if err != nil {
-			return err
-		}
-		if got := string(out); got != "image="+tt.want+"\n" {
-			return fmt.Errorf("with IMAGE=%s and REHEARSE=%s, the script outputs %q, want image=%s", tt.image, tt.rehearse, got, tt.want)
-		}
-	}
-	return nil
-}
-
-// TestRehearseElsewhereFails (C18) checks that app-publish.yml's
-// rehearse input is off unless a caller sets it, and that a rehearsal
-// runs only in pisati-platform/rehearsal. There it says, as a warning and
-// on the run's summary, that nothing reached ghcr.io. In any other
-// repository, a copy made from that one, it fails, before the
-// decision and so before any login or push, saying on the summary and as
-// an error how to publish: set image and remove rehearse. A switch left
-// half done would otherwise stay green. Against app-publish.yml as it is,
-// then with each broken, which the check must refuse.
-func TestRehearseElsewhereFails(t *testing.T) {
-	t.Parallel()
-	publish := readWorkflows(t)["app-publish.yml"]
-	if err := rehearsesOnlyInItsRepository(t, publish); err != nil {
-		t.Errorf("app-publish.yml: %v", err)
-	}
-	const (
-		input   = "      rehearse:\n"
-		compare = `if [ "${GITHUB_REPOSITORY}" != pisati-platform/rehearsal ]; then`
-	)
-	for name, mutant := range map[string]string{
-		"the input taken out":                        strings.Replace(publish, input, "      rehearse-not:\n", 1),
-		"on by default":                              replaceAfter(publish, input, "        default: false\n", "        default: true\n"),
-		"run without rehearse":                       replaceAfter(publish, rehearseName, "        if: inputs.rehearse\n", "        if: always()\n"),
-		"a warning outside the rehearsal repository": replaceAfter(publish, rehearseName, "            exit 1\n", ""),
-		"no warning in the rehearsal repository":     strings.Replace(publish, `echo "::warning::${line}"`, `echo "${line}"`, 1),
-		"no summary in the rehearsal repository":     replaceAfter(publish, `echo "::warning::${line}"`, `echo "${line}" >> "${GITHUB_STEP_SUMMARY}"`, `echo "${line}" >&2`),
-		"no summary outside it":                      replaceAfter(publish, rehearseName, `echo "${line}" >> "${GITHUB_STEP_SUMMARY}"`, `echo "${line}" >&2`),
-		"no error outside it":                        strings.Replace(publish, `echo "::error::${line}"`, `echo "${line}"`, 1),
-		"the repository named wrong":                 strings.Replace(publish, compare, `if [ "${GITHUB_REPOSITORY}" != pisati-platform/ci ]; then`, 1),
-		"the repository named nowhere":               strings.Replace(publish, compare, `if false; then`, 1),
-		"the repository fixed":                       strings.Replace(publish, compare, `if [ pisati-platform/rehearsal != pisati-platform/rehearsal ]; then`, 1),
-		"the repository overridden":                  replaceAfter(publish, rehearseName, "        if: inputs.rehearse\n", "        if: inputs.rehearse\n        env:\n          GITHUB_REPOSITORY: pisati-platform/rehearsal\n"),
-		"the refusal after the decision":             moveStep(publish, rehearseName, pushName),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if mutant == publish {
-				t.Fatal("the change changed nothing")
-			}
-			if rehearsesOnlyInItsRepository(t, mutant) == nil {
-				t.Error("passes app-publish.yml with " + name)
-			}
-		})
-	}
-}
-
-// rehearsesOnlyInItsRepository returns an error unless the workflow declares a
-// boolean rehearse input that defaults to false, and its one step with id
-// rehearse runs on inputs.rehearse alone, before the decision, sets no env,
-// so that it reads the GITHUB_REPOSITORY the runner sets, and, run with
-// bash, in the rehearsal repository warns and writes the summary line, and anywhere
-// else fails with an error and a summary line that name the switch.
-func rehearsesOnlyInItsRepository(t *testing.T, workflow string) error {
-	t.Helper()
-	const said = "rehearsal: nothing was published to ghcr.io"
-	lines := linesOf(workflow)
-	decl := declaration(lines, "rehearse")
-	if !slices.Contains(decl, "type: boolean") || !slices.Contains(decl, "default: false") {
-		return fmt.Errorf("declares rehearse as %q, not a boolean input that defaults to false", decl)
-	}
-	st := publishSteps(workflow)
-	found := stepsWhere(st, func(l line) bool { return strings.TrimSpace(l.text) == "id: rehearse" })
-	decide := stepsWhere(st, func(l line) bool { return strings.TrimSpace(l.text) == "id: decide" })
-	if len(found) != 1 || len(decide) != 1 {
-		return fmt.Errorf("%d steps with id rehearse and %d with id decide, want one of each", len(found), len(decide))
-	}
-	s := st[found[0]]
-	if found[0] > decide[0] {
-		return fmt.Errorf("line %d refuses a rehearsal after the decision, at line %d", s[0].n, st[decide[0]][0].n)
-	}
-	if cond := value(s, "if"); cond != "inputs.rehearse" {
-		return fmt.Errorf("line %d runs on %q, not inputs.rehearse", s[0].n, cond)
-	}
-	env, err := stepMapping(s, "env")
-	if err != nil {
-		return err
-	}
-	if len(env) > 0 {
-		return fmt.Errorf("line %d sets env %q, where the runner's GITHUB_REPOSITORY alone says which repository runs", s[0].n, env)
-	}
-	script, err := runScript(s)
-	if err != nil {
-		return err
-	}
-	for _, repo := range []string{"pisati-platform/rehearsal", "pisati-platform/other"} {
-		dir := t.TempDir()
-		summary := filepath.Join(dir, "summary")
-		res := runStep(t, dir, script, "GITHUB_REPOSITORY="+repo, "GITHUB_STEP_SUMMARY="+summary)
-		wrote, err := os.ReadFile(summary) //nolint:gosec // G304: the test's own temporary directory
-		if err != nil {
-			return fmt.Errorf("with GITHUB_REPOSITORY=%s, the script writes no summary: %w", repo, err)
-		}
-		line := strings.TrimSuffix(string(wrote), "\n")
-		if repo == "pisati-platform/rehearsal" {
-			switch {
-			case res.Code != 0:
-				return fmt.Errorf("in the rehearsal repository, the script exits %d: %s", res.Code, res.Stderr)
-			case line != said:
-				return fmt.Errorf("in the rehearsal repository, the summary says %q, not %q", line, said)
-			case string(res.Stdout) != "::warning::"+line+"\n":
-				return fmt.Errorf("in the rehearsal repository, the script prints %q, not the warning ::warning::%s", res.Stdout, line)
-			}
-			continue
-		}
-		switch {
-		case res.Code == 0:
-			return fmt.Errorf("with GITHUB_REPOSITORY=%s, the script exits 0, so a rehearsal there stays green", repo)
-		case !strings.Contains(line, "set image") || !strings.Contains(line, "remove rehearse"):
-			return fmt.Errorf("with GITHUB_REPOSITORY=%s, the summary says %q, which does not say to set image and remove rehearse", repo, line)
-		case string(res.Stdout) != "::error::"+line+"\n":
-			return fmt.Errorf("with GITHUB_REPOSITORY=%s, the script prints %q, not the error ::error::%s", repo, res.Stdout, line)
-		}
-	}
-	return nil
-}
-
 // TestPublishPushesTheAttestation checks that app-publish.yml's
 // actions/attest step pushes the attestation to the registry on every
-// run: push-to-registry is true, written as such, rehearsal or not. A
+// run: push-to-registry is true, written as such. A
 // publish that stopped pushing it would leave the registry's copy behind
 // while every other check passed. Against app-publish.yml as it is, then
 // with each broken, which the check must refuse.
@@ -3454,11 +3087,9 @@ func TestPublishPushesTheAttestation(t *testing.T) {
 	}
 	const push = "          push-to-registry: true\n"
 	for name, mutant := range map[string]string{
-		"pushed only outside a rehearsal": strings.Replace(publish, push, "          push-to-registry: ${{ !inputs.rehearse }}\n", 1),
-		"pushed only in a rehearsal":      strings.Replace(publish, push, "          push-to-registry: ${{ inputs.rehearse }}\n", 1),
-		"never pushed":                    strings.Replace(publish, push, "          push-to-registry: false\n", 1),
-		"left to the action's default":    strings.Replace(publish, push, "", 1),
-		"set beside the step, not in it":  strings.Replace(strings.Replace(publish, push, "", 1), "          create-storage-record: false\n", "          create-storage-record: false\n        env:\n          push-to-registry: true\n", 1),
+		"never pushed":                   strings.Replace(publish, push, "          push-to-registry: false\n", 1),
+		"left to the action's default":   strings.Replace(publish, push, "", 1),
+		"set beside the step, not in it": strings.Replace(strings.Replace(publish, push, "", 1), "          create-storage-record: false\n", "          create-storage-record: false\n        env:\n          push-to-registry: true\n", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -3495,254 +3126,20 @@ func pushesTheAttestation(workflow string) error {
 	return fmt.Errorf("the step from line %d sets no push-to-registry in its with:, so the action's default holds", st[attest[0]][0].n)
 }
 
-// refuseName is the step that refuses the rehearsal's image outside a
-// rehearsal, and imageFix what its error must tell the caller to do.
-const (
-	refuseName = "      - name: Refuse the rehearsal's image outside a rehearsal\n"
-	imageFix   = "set image to your app's own name"
-)
-
-// TestPublishRefusesTheRehearsalsImage checks that app-publish.yml refuses
-// ghcr.io/pisati-platform/rehearsal, the rehearsal's image, unless
-// rehearse is true: a caller copied from it that drops rehearse but
-// keeps the image would make that package from its own repository. The
-// refusal runs on every run, before any ghcr.io login or push, takes the
-// image and rehearse from the caller's inputs, and, run with bash, fails
-// only on the rehearsal's image outside a rehearsal, with an error that
-// says what to set. Against app-publish.yml as it is, then with each
-// broken, which the check must refuse.
-func TestPublishRefusesTheRehearsalsImage(t *testing.T) {
-	t.Parallel()
-	publish := readWorkflows(t)["app-publish.yml"]
-	if err := refusesTheRehearsalsImage(t, publish); err != nil {
-		t.Errorf("app-publish.yml: %v", err)
-	}
-	const check = `if [ "${IMAGE}" = ghcr.io/pisati-platform/rehearsal ] && [ "${REHEARSE}" != true ]; then`
-	for name, mutant := range map[string]string{
-		"refused after the login":      moveStep(publish, refuseName, "      # A rehearsal publishes here instead"),
-		"refused after a push":         moveStep(publish, refuseName, "      - name: Merge the architectures"),
-		"refused only when publishing": strings.Replace(publish, refuseName, refuseName+"        if: steps.decide.outputs.publish == 'true'\n", 1),
-		"rehearse taken as true":       replaceAfter(publish, refuseName, "          REHEARSE: ${{ inputs.rehearse }}\n", "          REHEARSE: true\n"),
-		"another image checked":        replaceAfter(publish, refuseName, "          IMAGE: ${{ inputs.image }}\n", "          IMAGE: ${{ steps.target.outputs.image }}\n"),
-		"refused in a rehearsal too":   strings.Replace(publish, check, `if [ "${IMAGE}" = ghcr.io/pisati-platform/rehearsal ]; then`, 1),
-		"every image refused":          strings.Replace(publish, check, `if [ "${REHEARSE}" != true ]; then`, 1),
-		"refused without saying how":   strings.Replace(publish, imageFix, "fix it", 1),
-		"no refusal at all":            replaceAfter(publish, refuseName, "            exit 1\n", ""),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if mutant == publish {
-				t.Fatal("the change changed nothing")
-			}
-			if refusesTheRehearsalsImage(t, mutant) == nil {
-				t.Error("passes app-publish.yml with " + name)
-			}
-		})
-	}
-}
-
-// refusesTheRehearsalsImage returns an error unless the publish job's one
-// step that tells the caller to set its own image has no if:, comes
-// before the ghcr.io login and every push, takes IMAGE and REHEARSE from
-// the caller's inputs, and, its script run with bash, exits 1 with that
-// error for the rehearsal's image with rehearse anything but true, and 0
-// in silence otherwise.
-func refusesTheRehearsalsImage(t *testing.T, workflow string) error {
-	t.Helper()
-	st := publishSteps(workflow)
-	found := stepsWhere(st, contains(imageFix))
-	login := stepsWhere(st, func(l line) bool { return strings.TrimSpace(l.text) == "registry: ghcr.io" })
-	pushes := stepsWhere(st, func(l line) bool {
-		return strings.Contains(l.text, "skopeo copy") || strings.Contains(l.text, "imagetools create")
-	})
-	if len(found) != 1 || len(login) != 1 || len(pushes) == 0 {
-		return fmt.Errorf("%d steps refuse the rehearsal's image, %d log in to ghcr.io and %d push; want one, one and some",
-			len(found), len(login), len(pushes))
-	}
-	s := st[found[0]]
-	if found[0] > login[0] || found[0] > pushes[0] {
-		return fmt.Errorf("the step from line %d refuses the rehearsal's image after the ghcr.io login or a push", s[0].n)
-	}
-	if cond := value(s, "if"); cond != "" {
-		return fmt.Errorf("the step from line %d refuses only on %q, not on every run", s[0].n, cond)
-	}
-	for key, want := range map[string]string{"IMAGE": "${{ inputs.image }}", "REHEARSE": "${{ inputs.rehearse }}"} {
-		if got := value(s, key); got != want {
-			return fmt.Errorf("the step from line %d takes %s from %q, not %s", s[0].n, key, got, want)
-		}
-	}
-	script, err := runScript(s)
-	if err != nil {
-		return err
-	}
-	const template = "ghcr.io/pisati-platform/rehearsal"
-	for _, tt := range []struct {
-		image, rehearse string
-		refused         bool
-	}{
-		{image: template, rehearse: "false", refused: true},
-		{image: template, rehearse: "", refused: true},
-		{image: template, rehearse: "true"},
-		{image: "ghcr.io/pisati-platform/librespeed", rehearse: "false"},
-		{image: "ghcr.io/pisati-platform/librespeed", rehearse: "true"},
-	} {
-		res := runStep(t, t.TempDir(), script, "IMAGE="+tt.image, "REHEARSE="+tt.rehearse)
-		out := string(res.Stdout) + string(res.Stderr)
-		switch {
-		case tt.refused && (res.Code != 1 || !strings.Contains(out, imageFix)):
-			return fmt.Errorf("with IMAGE=%s and REHEARSE=%q, the script exits %d and says %q, want 1 and %q",
-				tt.image, tt.rehearse, res.Code, out, imageFix)
-		case !tt.refused && (res.Code != 0 || out != ""):
-			return fmt.Errorf("with IMAGE=%s and REHEARSE=%q, the script exits %d and says %q, want 0 and nothing",
-				tt.image, tt.rehearse, res.Code, out)
-		}
-	}
-	return nil
-}
-
-// registryRun is a line that runs the registry image, pinned or not.
-var registryRun = regexp.MustCompile(`docker run .*\sregistry(?:[:@\s]|$)`)
-
-// TestRehearseRegistryPinned checks that app-publish.yml runs the
-// rehearsal's registry by version and digest, on a line the org's Renovate
-// manager reads, binds it to the loopback alone, and starts it only in a
-// rehearsal. Against app-publish.yml as it is, then with each broken, which
-// the check must refuse.
-func TestRehearseRegistryPinned(t *testing.T) {
-	t.Parallel()
-	publish := readWorkflows(t)["app-publish.yml"]
-	if err := registryPinned(publish); err != nil {
-		t.Errorf("app-publish.yml: %v", err)
-	}
-	const (
-		marker   = "          # renovate: registry\n"
-		wait     = "curl -fsS --retry 10 --retry-delay 1 --retry-all-errors -u rehearsal:rehearsal -o /dev/null http://127.0.0.1:5000/v2/"
-		htpasswd = "cat > \"${RUNNER_TEMP}/rehearsal.htpasswd\" <<'EOF'\n" +
-			"          rehearsal:$2y$05$EjEe94vjHWGY2fBH.Ugl6OucgCONUqj7tMeTnrww.QLljzQK06KEW\n          EOF"
-	)
-	pinned := registryManager.FindString(publish)
-	_, digest, _ := strings.Cut(pinned, "@")
-	for name, mutant := range map[string]string{
-		"no marker":                       strings.Replace(publish, marker, "", 1),
-		"the marker a line away":          strings.Replace(publish, marker, marker+"          true\n", 1),
-		"a tag alone":                     strings.Replace(publish, "@"+digest, "", 1),
-		"a second registry, unpinned":     strings.Replace(publish, marker, "          docker run -d -p 127.0.0.1:5001:5000 registry:3\n"+marker, 1),
-		"beyond the loopback":             strings.Replace(publish, "-p 127.0.0.1:5000:5000", "-p 5000:5000", 1),
-		"in every publish":                strings.Replace(publish, "        if: steps.decide.outputs.publish == 'true' && inputs.rehearse\n", "        if: steps.decide.outputs.publish == 'true'\n", 1),
-		"a wait that gives up on a reset": strings.Replace(publish, " --retry-all-errors", "", 1),
-		"a wait without end":              strings.Replace(publish, "curl -fsS --retry 10 ", "curl -fsS --retry 1000 ", 1),
-		"no wait":                         strings.Replace(publish, "          "+wait+"\n", "", 1),
-		"a registry that asks no login":   strings.Replace(publish, " -e REGISTRY_AUTH=htpasswd", "", 1),
-		"no password file mounted":        strings.Replace(publish, ` -v "${RUNNER_TEMP}/rehearsal.htpasswd:/auth/htpasswd:ro"`, "", 1),
-		"the password file never written": strings.Replace(publish, "          "+htpasswd+"\n", "", 1),
-		"a wait without the login":        strings.Replace(publish, " -u rehearsal:rehearsal", "", 1),
-		"no login":                        strings.Replace(publish, "          echo rehearsal | docker login --username rehearsal --password-stdin localhost:5000\n", "", 1),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if mutant == publish {
-				t.Fatal("the change changed nothing")
-			}
-			if registryPinned(mutant) == nil {
-				t.Error("passes app-publish.yml with " + name)
-			}
-		})
-	}
-}
-
-// registryPinned returns an error unless every line that runs the
-// registry image is one registryManager reads, there is one such line,
-// it publishes the registry's port on 127.0.0.1 alone, and its step runs
-// only on inputs.rehearse.
-func registryPinned(workflow string) error {
-	runs := 0
-	for l := range strings.Lines(workflow) {
-		if registryRun.MatchString(l) {
-			runs++
-		}
-	}
-	pinned := registryManager.FindAllString(workflow, -1)
-	if runs != 1 || len(pinned) != 1 {
-		return fmt.Errorf("%d lines run the registry, and Renovate reads %d of them; want one, read", runs, len(pinned))
-	}
-	if !strings.Contains(pinned[0], " -p 127.0.0.1:5000:5000 ") {
-		return fmt.Errorf("%q publishes the registry's port beyond 127.0.0.1:5000", pinned[0])
-	}
-	st := publishSteps(workflow)
-	found := stepsWhere(st, func(l line) bool { return registryRun.MatchString(l.text) })
-	if len(found) != 1 {
-		return fmt.Errorf("%d steps run the registry, want one", len(found))
-	}
-	if cond := value(st[found[0]], "if"); !strings.Contains(cond, "inputs.rehearse") || strings.Contains(cond, "!inputs.rehearse") {
-		return fmt.Errorf("line %d starts the registry on %q, not in a rehearsal alone", st[found[0]][0].n, cond)
-	}
-	waits := slices.IndexFunc(st[found[0]], func(l line) bool { return strings.HasPrefix(strings.TrimSpace(l.text), "curl ") })
-	if waits < 0 {
-		return fmt.Errorf("the step from line %d never waits for the registry with curl", st[found[0]][0].n)
-	}
-	l := st[found[0]][waits]
-	m := boundedRetry.FindStringSubmatch(l.text)
-	if !strings.Contains(l.text, " --retry-all-errors") || m == nil {
-		return fmt.Errorf("line %d waits for the registry without --retry <n> --retry-delay <s> and --retry-all-errors,"+
-			" so a connection the registry resets before it listens fails the rehearsal", l.n)
-	}
-	if n, _ := strconv.Atoi(m[1]); n < 1 || n > 30 {
-		return fmt.Errorf("line %d retries %s times, not between 1 and 30", l.n, m[1])
-	}
-	// actions/attest pushes only to a registry that answers its first
-	// request with a 200 or a Basic or Bearer challenge, and one that asks
-	// no login answers 202, so the registry asks for the login the step
-	// writes and then gives Docker.
-	mount := htpasswdMount.FindStringSubmatch(pinned[0])
-	if !strings.Contains(pinned[0], " -e REGISTRY_AUTH=htpasswd ") || mount == nil ||
-		!strings.Contains(pinned[0], " -e REGISTRY_AUTH_HTPASSWD_PATH="+mount[2]+" ") {
-		return fmt.Errorf("%q starts a registry that asks no login, which actions/attest cannot push to:"+
-			" give it REGISTRY_AUTH=htpasswd and a password file mounted read-only at REGISTRY_AUTH_HTPASSWD_PATH", pinned[0])
-	}
-	run := slices.IndexFunc(st[found[0]], func(l line) bool { return registryRun.MatchString(l.text) })
-	if !slices.ContainsFunc(st[found[0]][:run], func(l line) bool {
-		return strings.Contains(l.text, `> "`+mount[1]+`"`)
-	}) {
-		return fmt.Errorf("the step from line %d mounts %s before it writes it", st[found[0]][0].n, mount[1])
-	}
-	if !strings.Contains(l.text, " -u ") {
-		return fmt.Errorf("line %d waits for the registry without logging in, which a registry that asks one refuses", l.n)
-	}
-	if !slices.ContainsFunc(st[found[0]], func(l line) bool {
-		return strings.Contains(l.text, "docker login ") && strings.HasSuffix(strings.TrimSpace(l.text), " localhost:5000")
-	}) {
-		return fmt.Errorf("the step from line %d never logs Docker in to localhost:5000", st[found[0]][0].n)
-	}
-	return nil
-}
-
-// htpasswdMount is a read-only bind mount of a password file into the
-// registry: its source and its target.
-var htpasswdMount = regexp.MustCompile(`-v "([^":]+):([^":]+):ro"`)
-
-// boundedRetry is curl's retry count, given with a delay between tries.
-var boundedRetry = regexp.MustCompile(`--retry (\d+) .*--retry-delay \d+`)
-
 // TestPublishChecksAnonymously checks that app-publish.yml's last check,
 // run with bash and a stand-in for skopeo, reads both tags as an anonymous
-// client does, with --no-creds, unless ANONYMOUS is false, which only a
-// rehearsal sets: its registry is the job's own and takes no anonymous
-// pulls. Any other value reads anonymously. A tag that is not the digest
-// fails it either way. Against app-publish.yml as it is, then with each
-// broken, which the check must refuse.
+// client does, with --no-creds, and fails on a tag that is not the digest.
+// Against app-publish.yml as it is, then with each broken, which the check
+// must refuse.
 func TestPublishChecksAnonymously(t *testing.T) {
 	t.Parallel()
 	publish := readWorkflows(t)["app-publish.yml"]
 	if err := checksAnonymously(t, publish); err != nil {
 		t.Errorf("app-publish.yml: %v", err)
 	}
-	const env = "          ANONYMOUS: ${{ !inputs.rehearse }}\n"
 	for name, mutant := range map[string]string{
-		"the login used outside a rehearsal": strings.Replace(publish, env, "          ANONYMOUS: ${{ inputs.rehearse }}\n", 1),
-		"never anonymous":                    strings.Replace(publish, env, "          ANONYMOUS: false\n", 1),
-		"the login unless told otherwise":    strings.Replace(publish, `if [ "${ANONYMOUS}" = false ]; then`, `if [ "${ANONYMOUS}" != true ]; then`, 1),
-		"no --no-creds at all":               strings.Replace(publish, "creds=(--no-creds)", "creds=()", 1),
-		"a mismatch let through":             replaceAfter(publish, checkName, "              exit 1\n", ""),
+		"read with the login":    replaceAfter(publish, checkName, " --no-creds", ""),
+		"a mismatch let through": replaceAfter(publish, checkName, "              exit 1\n", ""),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -3757,10 +3154,9 @@ func TestPublishChecksAnonymously(t *testing.T) {
 }
 
 // checksAnonymously returns an error unless the publish job's step after
-// the promotion that runs skopeo inspect takes ANONYMOUS from
-// ${{ !inputs.rehearse }} and, its script run with bash, reads each tag
-// with --no-creds when ANONYMOUS is true or empty, without it when it is
-// false, and fails on a tag whose bytes are not the digest.
+// the promotion that runs skopeo inspect, its script run with bash, reads
+// each tag with --no-creds, and fails on a tag whose bytes are not the
+// digest.
 func checksAnonymously(t *testing.T, workflow string) error {
 	t.Helper()
 	st := publishSteps(workflow)
@@ -3772,51 +3168,34 @@ func checksAnonymously(t *testing.T, workflow string) error {
 	if len(found) != 1 {
 		return fmt.Errorf("%d steps after the promotion run skopeo inspect, want one", len(found))
 	}
-	s := st[promote[0]+1+found[0]]
-	if got := value(s, "ANONYMOUS"); got != "${{ !inputs.rehearse }}" {
-		return fmt.Errorf("line %d checks with ANONYMOUS %q, not ${{ !inputs.rehearse }}", s[0].n, got)
-	}
-	script, err := runScript(s)
+	script, err := runScript(st[promote[0]+1+found[0]])
 	if err != nil {
 		return err
 	}
 	const (
 		image = "ghcr.io/pisati-platform/app"
 		index = `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`
+		first = "inspect --raw --no-creds docker://" + image + ":1.2.3\n"
 	)
 	sum := sha256.Sum256([]byte(index))
 	digest := "sha256:" + hex.EncodeToString(sum[:])
-	anon := "inspect --raw --no-creds docker://" + image + ":1.2.3\ninspect --raw --no-creds docker://" + image + ":latest\n"
-	login := "inspect --raw docker://" + image + ":1.2.3\ninspect --raw docker://" + image + ":latest\n"
 	for _, tt := range []struct {
-		anonymous, bytes, calls string
-		ok                      bool
+		bytes, calls string
+		ok           bool
 	}{
-		{anonymous: "true", bytes: index, calls: anon, ok: true},
-		{anonymous: "", bytes: index, calls: anon, ok: true},
-		{anonymous: "false", bytes: index, calls: login, ok: true},
-		{anonymous: "true", bytes: index + " ", calls: "inspect --raw --no-creds docker://" + image + ":1.2.3\n"},
-		{anonymous: "false", bytes: index + " ", calls: "inspect --raw docker://" + image + ":1.2.3\n"},
+		{bytes: index, calls: first + "inspect --raw --no-creds docker://" + image + ":next\n", ok: true},
+		{bytes: index + " ", calls: first},
 	} {
-		dir := t.TempDir()
-		if err := os.Mkdir(filepath.Join(dir, "bin"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		dir := withBin(t)
 		writeFile(t, dir, "pulled", tt.bytes)
 		writeFile(t, dir, "bin/skopeo", "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"${CALLS}\"\ncat \"${PULLED}\"\n")
 		calls := filepath.Join(dir, "calls")
 		res := runStep(t, dir, script, "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
-			"IMAGE="+image, "VERSION=1.2.3", "DIGEST="+digest, "ANONYMOUS="+tt.anonymous,
+			"IMAGE="+image, "VERSION=1.2.3", "PUBLISHED_TAG=next", "DIGEST="+digest,
 			"CALLS="+calls, "PULLED="+filepath.Join(dir, "pulled"))
-		got, err := os.ReadFile(calls) //nolint:gosec // G304: the test's own temporary directory
-		if err != nil {
-			return fmt.Errorf("with ANONYMOUS=%q, skopeo never runs: %w", tt.anonymous, err)
-		}
-		if string(got) != tt.calls {
-			return fmt.Errorf("with ANONYMOUS=%q, runs\n%s\nwant\n%s", tt.anonymous, got, tt.calls)
-		}
-		if (res.Code == 0) != tt.ok {
-			return fmt.Errorf("with ANONYMOUS=%q and the tags pulled as %q, the script exits %d: %s", tt.anonymous, tt.bytes, res.Code, res.Stderr)
+		got, _ := os.ReadFile(calls) //nolint:gosec // G304: the test's own temporary directory
+		if (res.Code == 0) != tt.ok || string(got) != tt.calls {
+			return fmt.Errorf("with the tags pulled as %q, the check exits %d and runs\n%s\nwant\n%s%s", tt.bytes, res.Code, got, tt.calls, res.Stderr)
 		}
 	}
 	return nil
@@ -3845,7 +3224,7 @@ func TestPublishTagsExtraArg(t *testing.T) {
 		checked  = "          if [ -n \"${EXTRA}\" ]; then\n            tags+=(\"${EXTRA}\")\n          fi\n"
 		name     = `if [[ ! "${EXTRA_TAG_ARG}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then`
 		value    = `if [[ ! "${e}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then`
-		again    = `if [ "${e}" = "${v}" ] || [ "${e}" = latest ]; then`
+		again    = `if [ "${e}" = "${v}" ] || [ "${e}" = "${PUBLISHED_TAG}" ] || [ "${e}" = latest ]; then`
 		output   = "EXTRA: ${{ steps.version.outputs.extra }}\n"
 	)
 	for name, mutant := range map[string]string{
@@ -3948,7 +3327,7 @@ func readsExtraArg(t *testing.T, step []line) error {
 		writeFile(t, dir, "Containerfile", containerfile)
 		writeFile(t, dir, "output", "")
 		output := filepath.Join(dir, "output")
-		res := runStep(t, dir, script, "VERSION_ARG="+versionArg, "EXTRA_TAG_ARG="+extraArg, "GITHUB_OUTPUT="+output)
+		res := runStep(t, dir, script, "VERSION_ARG="+versionArg, "EXTRA_TAG_ARG="+extraArg, "PUBLISHED_TAG=next", "GITHUB_OUTPUT="+output)
 		out, _ := os.ReadFile(output) //nolint:gosec // G304: the test's own temporary directory
 		return string(out), res
 	}
@@ -3993,6 +3372,7 @@ func readsExtraArg(t *testing.T, step []line) error {
 		{what: "the version again", arg: "APP_BUILD", lines: "ARG APP_BUILD=1.2.3\n"},
 		{what: "version-arg's own ARG", arg: "APP_VERSION"},
 		{what: "latest", arg: "APP_BUILD", lines: "ARG APP_BUILD=latest\n"},
+		{what: "the published tag", arg: "APP_BUILD", lines: "ARG APP_BUILD=next\n"},
 	} {
 		out, res := run(app+tt.lines, "APP_VERSION", tt.arg)
 		if res.Code == 0 || strings.Contains(out, "extra=") || !strings.Contains(string(res.Stderr), tt.arg) {
@@ -4032,7 +3412,7 @@ func promotesExtraTag(t *testing.T, step []line) error {
 		calls := filepath.Join(dir, "calls")
 		res := runStep(t, dir, strings.ReplaceAll(script, "/tmp/", dir+"/"),
 			"PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
-			"IMAGE="+image, "VERSION=1.2.3", "EXTRA="+tt.extra, "DIGEST="+digest,
+			"IMAGE="+image, "VERSION=1.2.3", "PUBLISHED_TAG=latest", "EXTRA="+tt.extra, "DIGEST="+digest,
 			"CALLS="+calls, "WOULD="+filepath.Join(dir, "would"), "GITHUB_OUTPUT="+filepath.Join(dir, "output"))
 		got, _ := os.ReadFile(calls) //nolint:gosec // G304: the test's own temporary directory
 		args := tt.tags + " " + image + "@" + digest
@@ -4082,7 +3462,7 @@ func checksExtraTag(t *testing.T, step []line) error {
 			"ref=\"${*: -1}\"\n[ \"${ref##*:}\" != \"${OTHER}\" ] || echo\n")
 		calls := filepath.Join(dir, "calls")
 		res := runStep(t, dir, script, "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
-			"IMAGE="+image, "VERSION=1.2.3", "EXTRA="+tt.extra, "DIGEST="+digest, "ANONYMOUS=true",
+			"IMAGE="+image, "VERSION=1.2.3", "PUBLISHED_TAG=latest", "EXTRA="+tt.extra, "DIGEST="+digest,
 			"CALLS="+calls, "PULLED="+filepath.Join(dir, "pulled"), "OTHER="+tt.other)
 		got, _ := os.ReadFile(calls) //nolint:gosec // G304: the test's own temporary directory
 		if (res.Code == 0) != tt.ok || string(got) != tt.calls {
@@ -4159,7 +3539,7 @@ func TestPublishVersionCommand(t *testing.T) {
 		"the command's output unchecked":             strings.Replace(publish, valid, "elif false; then", 1),
 		"latest let through from the command":        strings.Replace(publish, `if [ "${out}" = latest ]; then`, "if false; then", 1),
 		"the version step ignoring the command":      strings.Replace(publish, taken, "COMMAND_VERSION: ''\n", 1),
-		"latest let through from version-arg":        strings.Replace(publish, `if [ "${v}" = latest ]; then`, "if false; then", 1),
+		"latest let through from version-arg":        strings.Replace(publish, `if [ "${v}" = latest ] || [ "${v}" = "${PUBLISHED_TAG}" ]; then`, "if false; then", 1),
 		"the command's version left out of the step": dropStep(publish, imageVersionName),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -4431,7 +3811,7 @@ func takesImageVersion(t *testing.T, step []line) error {
 		writeFile(t, dir, "output", "")
 		output := filepath.Join(dir, "output")
 		res := runStep(t, dir, script, "VERSION_ARG="+versionArg, "COMMAND_VERSION="+imageVersion,
-			"EXTRA_TAG_ARG="+extraArg, "COMMAND_EXTRA="+imageExtra, "GITHUB_OUTPUT="+output)
+			"EXTRA_TAG_ARG="+extraArg, "COMMAND_EXTRA="+imageExtra, "PUBLISHED_TAG=next", "GITHUB_OUTPUT="+output)
 		out, _ := os.ReadFile(output) //nolint:gosec // G304: the test's own temporary directory
 		return string(out), res
 	}
@@ -4537,8 +3917,8 @@ var publishActions = []string{
 	"actions/checkout",
 	"jdx/mise-action",
 	"docker/setup-buildx-action",
-	"docker/login-action",
 	"actions/download-artifact",
+	"docker/login-action",
 	"actions/attest",
 }
 
@@ -5210,7 +4590,6 @@ var (
 	buildkitManager = presetManager("moby/buildkit")
 	sbomManager     = presetManager("docker/buildkit-syft-scanner")
 	miseManager     = presetManager("jdx/mise")
-	registryManager = presetManager("registry")
 	// renovateImage is renovate.yml's image with tag and digest. The
 	// github-actions manager reads a digest from renovate-image, and
 	// takes all of renovate-version, digest included, as the version.

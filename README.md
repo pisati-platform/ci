@@ -1130,13 +1130,17 @@ error names both.
 
 ### `app-publish.yml`
 
-Publishes what `app-check.yml` built. The caller calls it from the daily
-slot and the manual run on main, once its `required` job has passed, and
-it fails on any other event or ref, so a merge never publishes. It decides
-with `pisati-published-revision` and `pisati-publish-decision`: it
-publishes when main has moved since the commit `:latest` was built from,
-or when run by hand, and never replaces `:latest` with an image of an
-older commit. When it publishes, it:
+Publishes what `app-check.yml` built. The caller calls it once that
+workflow has passed, from a push to main that is a release, from a
+daily slot, or from a manual run on main. It fails on any other event or
+ref. On a push it also fails, before it logs in to the registry, unless
+the tag `v<version>` points at the commit the run built, so a merge that is
+no release never publishes. It decides with `pisati-published-revision` and
+`pisati-publish-decision`: it publishes when main has moved since the
+commit the published tag was built from, or when run by hand, and never
+replaces the published tag with an image of an older commit. The published
+tag is the input `published-tag`, `latest` unless the caller sets another.
+When it publishes, it:
 
 1. pushes each architecture as `<image>:<version>-<arch>`;
 2. merges them into one index, annotated with the version, the commit, the
@@ -1147,26 +1151,26 @@ older commit. When it publishes, it:
    for the calling repository, this workflow and `refs/heads/main`, against
    the index's bytes, fetched by digest and checked against it, trying three
    times, ten seconds apart;
-5. only then tags the index `<image>:<version>` and `<image>:latest`, and
-   `<image>:<extra>` when `extra-tag-arg` or `extra-tag-command` gives an
+5. only then tags the index `<image>:<version>` and
+   `<image>:<published-tag>`, and `<image>:<extra>` when `extra-tag-arg` or `extra-tag-command` gives an
    extra tag, once a dry run of that `imagetools create` shows it would
    push the index attested, byte for byte;
 6. checks that each of those tags, as an anonymous client pulls it, is
-   that index, and fails if one is not: a private package fails here. A
-   rehearsal, below, checks with the job's login instead.
+   that index, and fails if one is not: a private package fails here.
 
 The staging tag is where the index waits while it is attested and
 verified. Like each architecture's tag, it sits in the package as any tag
 does, but it is not for pulling, and the next publish overwrites it.
-Neither `<image>:<version>` nor `<image>:latest`, nor the extra tag, ever
+Neither `<image>:<version>` nor the published tag, nor the extra tag, ever
 names an index whose attestation has not verified. When a step after the
 decision fails before they move, the job says so in an error: the public
-tags `:<version>` and `:latest` did not move. Re-running the failed job
+tags `:<version>` and `:<published-tag>` did not move. Re-running the failed job
 then publishes, since the decision still reads the last index published,
 but only within a day of the build: it downloads the images
 `app-check.yml` built, whose artifacts are kept for a day. A newer image
-published in the meantime keeps `:latest`, and once the artifacts are gone
-the next daily slot or a manual run publishes.
+published in the meantime keeps the published tag. Once the artifacts are
+gone, re-running all jobs of the run builds the same commit and publishes
+it.
 
 Publishes queue one at a time in the calling repository's `publish`
 concurrency group, so the calling job needs no group of its own.
@@ -1174,12 +1178,12 @@ concurrency group, so the calling job needs no group of its own.
 | Input | Type | What |
 |---|---|---|
 | `image` | string, required | The image, without a tag, such as `ghcr.io/pisati-platform/pisati` |
-| `version-arg` | string, default `''` | The Containerfile `ARG` whose value is the app's version, which tags the image: a tag that is not `latest`. Set this or `version-command`, not both: the job fails, on every run, when both or neither are set |
+| `version-arg` | string, default `''` | The Containerfile `ARG` whose value is the app's version, which tags the image: a tag that is neither `latest` nor `published-tag`. A version with a `-`, such as `1.0.0-rc.1`, is a pre-release, and the job fails when `published-tag` is `latest`. Set this or `version-command`, not both: the job fails, on every run, when both or neither are set |
 | `version-command` | string, default `''` | A JSON array of strings, a command and its arguments, such as `'["/pisati","version"]'`, for an app whose version only its image can tell. The job loads the amd64 image `app-check.yml` built and runs the command in it, before any push, with no network, no capabilities, a read-only root and user `65532`. Its output must be one line, which is the version, checked as `version-arg`'s value is. Set this or `version-arg`, not both |
-| `extra-tag-arg` | string, default `''` | A Containerfile `ARG` whose value tags the image too, beside `<version>` and `latest`, such as the build's own version, whichever input gives the version. Read and checked as `version-arg`'s is; the job fails, before any push, when its value is the version or `latest`. Set this or `extra-tag-command`, not both: the job fails, on every run, when both are set. Empty tags nothing more |
-| `extra-tag-command` | string, default `''` | A JSON array of strings, a command and its arguments, whose one line of output tags the image too, beside `<version>` and `latest`, for a value only the image can tell. Run in the image and checked as `version-command` is; the job fails, before any push, when its output is the version or `latest`. Set this or `extra-tag-arg`, not both. Empty tags nothing more |
+| `extra-tag-arg` | string, default `''` | A Containerfile `ARG` whose value tags the image too, beside `<version>` and `published-tag`, such as the build's own version, whichever input gives the version. Read and checked as `version-arg`'s is; the job fails, before any push, when its value is the version, `published-tag` or `latest`. Set this or `extra-tag-command`, not both: the job fails, on every run, when both are set. Empty tags nothing more |
+| `extra-tag-command` | string, default `''` | A JSON array of strings, a command and its arguments, whose one line of output tags the image too, beside `<version>` and `published-tag`, for a value only the image can tell. Run in the image and checked as `version-command` is; the job fails, before any push, when its output is the version, `published-tag` or `latest`. Set this or `extra-tag-arg`, not both. Empty tags nothing more |
 | `description` | string, required | The index's description annotation, which GHCR shows on the package page |
-| `rehearse` | boolean, default `false` | Decide against `image` as ever, then publish into a registry started inside the job instead: [Rehearsal](#rehearsal) |
+| `published-tag` | string, default `latest` | The moving tag this job sets with every publish, and reads to know what is published. A release candidate must not use `latest` |
 
 The calling job grants `contents: read`, `packages: write`,
 `id-token: write` and `attestations: write`.
@@ -1196,31 +1200,39 @@ through `mise exec`, which needs no shim and gives Go the caller's
 toolchain and its `[env]`, such as `GOTOOLCHAIN` and `GOFLAGS`, for that
 command alone.
 
-An app's build workflow puts the two together, and keeps its own triggers
-and its `required` job, the one check its ruleset requires:
+An app's release workflow puts them together. It runs on every push to
+main, and builds and publishes only when release-please has tagged that
+commit:
 
 ```yaml
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
 jobs:
+  release-please:
+    name: release-please
+    uses: pisati-platform/ci/.github/workflows/release-please.yml@<commit> # vX.Y.Z
+    secrets:
+      RENOVATE_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+    permissions:
+      contents: read
+
   check:
     name: check
+    needs: [release-please]
+    if: needs.release-please.outputs.tag != ''
     uses: pisati-platform/ci/.github/workflows/app-check.yml@<commit> # vX.Y.Z
     permissions:
       contents: read
       packages: read # the scan asks GitHub whether the published image is absent or private
       security-events: write # code scanning, from main
 
-  required:
-    name: required
-    needs: [check]
-    if: always()
-    # ... fails unless every needed job succeeded
-
   publish:
     name: publish
-    needs: [required]
-    if: >-
-      github.ref == 'refs/heads/main'
-      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [check]
     uses: pisati-platform/ci/.github/workflows/app-publish.yml@<commit> # vX.Y.Z
     with:
       image: ghcr.io/pisati-platform/pisati
@@ -1235,36 +1247,6 @@ jobs:
 
 The checks are then named `check / lint`, `check / build (amd64, ...)`
 and so on.
-
-#### Rehearsal
-
-With `rehearse: true`, the job still runs only from the daily slot or the
-manual run on main, and still decides against `image` on ghcr.io. When it
-publishes, it starts the `registry` image inside the job, on
-`127.0.0.1:5000`, pinned by version and digest, which
-[the Renovate preset](#renovate-presets) moves. The registry asks for a throwaway login, which the job
-writes and gives Docker: actions/attest pushes only to a registry whose
-first answer is a 200 or a challenge for one, and one that asks no login
-answers 202. The job runs every step after the decision there, under
-`localhost:5000/<path of image>`: it pushes, stages, attests, verifies,
-promotes and checks both tags. The attestation is real: signed for the
-calling repository like any other, and pushed to that registry. The
-registry takes no anonymous pulls, so the last check reads the tags with
-the job's login. Nothing reaches ghcr.io, and no package is made. Each
-rehearsal says so in a warning and on the run's summary:
-`rehearsal: nothing was published to ghcr.io`. A rehearsal that fails
-before its promotion names the rehearsal registry's tags in its error,
-not the public ones, and says that re-running the failed job rehearses
-again while the images' artifacts last.
-
-Only `pisati-platform/rehearsal` rehearses: a repository made to prove this
-workflow, which has no package and is deleted afterwards. In any other
-repository a job with `rehearse: true` fails before it logs in anywhere or
-pushes, and says in an error and on the run's summary to set `image` to the
-app's own and remove `rehearse`. Without that, an app's publish could look
-real and reach nobody. A job that drops `rehearse` but keeps the
-rehearsal's image fails as early, and says to set image to the app's own
-name.
 
 ### `renovate.yml`
 
@@ -1792,11 +1774,11 @@ just ci-tools && .ci/bin/pisati-verify-images
 ### Published images
 
 `app-publish.yml` signs each image's attestation itself, for the app's
-repository and its main branch, and moves the image's version tag and
-`:latest` only once that attestation verifies. To verify an image:
+repository and its main branch, and moves the image's version tag and its
+published tag only once that attestation verifies. To verify an image:
 
 ```sh
-gh attestation verify oci://ghcr.io/pisati-platform/<app>:latest \
+gh attestation verify oci://ghcr.io/pisati-platform/<app>:<version> \
     --repo pisati-platform/<app> \
     --signer-workflow pisati-platform/ci/.github/workflows/app-publish.yml \
     --source-ref refs/heads/main
@@ -1916,8 +1898,8 @@ What these gates do not catch, each known and accepted:
 - **A pull request from a fork cannot pass `app-check.yml`** where the
   Containerfile builds from `dhi.io`: a fork's run gets no login for it. A
   maintainer opens the commits again from a branch in the repository.
-- **The publish rehearsal is tied to one repository name,**
-  `pisati-platform/rehearsal`, which has to be made again to rehearse.
+- **`app-publish.yml` runs for the first time in a real release.** Its
+  tests run its scripts with stand-ins, and no workflow here publishes.
 - **`pisati-token-leak` and `pisati-ci-checkout` are not called by any
   workflow here.** Their tests run here; a repository that wants them calls
   them itself.

@@ -59,13 +59,6 @@
     },
     {
       "customType": "regex",
-      "description": "The registry image a workflow starts to rehearse a publish. Only the line after a '# renovate: registry' marker is read, so no other registry image in a workflow is touched.",
-      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
-      "matchStrings": ["# renovate: registry\\n[^\\n]*docker run [^\\n]* (?<depName>registry):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
-      "datasourceTemplate": "docker"
-    },
-    {
-      "customType": "regex",
       "description": "The mise release jdx/mise-action installs, pinned as MISE_VERSION in a workflow env block under a '# renovate:' marker. mise tags its releases v2026.11.7; the action takes the bare form, which is what the README shows, so the v is stripped.",
       "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       "matchStrings": ["# renovate: datasource=(?<datasource>github-releases) depName=(?<depName>jdx/mise)\\n\\s*MISE_VERSION: [\"']?(?<currentValue>[0-9.]+)[\"']?"],
