@@ -230,11 +230,15 @@ func (s *suite) probeSpec() *harness.ProbeSpec {
 }
 
 // mountTargets is where each of the mounts the app's Config gave the
-// container is: what writable-mounts sets aside as the app's own.
-func (s *suite) mountTargets() []string {
-	targets := make([]string, len(s.mounts))
-	for i, m := range s.mounts {
-		targets[i] = m.Target
+// container is: what writable-mounts sets aside as the app's own. One the
+// engine was told to confine is not set aside, and is checked.
+func (s *suite) mountTargets(engine string) []string {
+	targets := make([]string, 0, len(s.mounts))
+	for _, m := range s.mounts {
+		if m.Confined && engine == "podman" {
+			continue
+		}
+		targets = append(targets, m.Target)
 	}
 	return targets
 }

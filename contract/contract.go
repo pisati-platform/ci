@@ -29,9 +29,11 @@
 //     mounted read-only at /pisati/probe, once;
 //   - writable-mounts: every mount the container's user can write, but
 //     Config.Mounts, is noexec, nosuid and nodev, and /tmp is a tmpfs it
-//     can write. On Podman this is what catches the tmpfs mounts
-//     --read-only adds of its own, at /run and /var/tmp, unless
-//     --read-only-tmpfs=false is given, which it does not report;
+//     can write. A mount of Config.Mounts that is Confined is checked too
+//     on Podman, the one engine that can mount it so. On Podman this is
+//     also what catches the tmpfs mounts --read-only adds of its own, at
+//     /run and /var/tmp, unless --read-only-tmpfs=false is given, which it
+//     does not report;
 //   - pid1: PID 1's comm is the file name of Config.PID1's first word, as
 //     the kernel cuts it to 15 bytes, and its whole argv is Config.PID1;
 //   - no-shell: nothing is at /bin/sh, /bin/bash or /bin/dash, and a path
@@ -493,7 +495,7 @@ func check(ctx context.Context, tb testing.TB, given *Config, loosen []string) [
 		checkSeccomp:               s.probeCheck("assert-seccomp"),
 		checkReadOnly:              s.probeCheck("assert-read-only"),
 		checkNoVolume:              s.noVolume,
-		checkWritableMounts:        s.probeCheck("assert-writable-mounts", s.mountTargets()...),
+		checkWritableMounts:        s.probeCheck("assert-writable-mounts", s.mountTargets(engine.Name())...),
 		checkPID1:                  s.probeCheck("assert-pid1", cfg.PID1...),
 		checkNoShell:               s.probeCheck("assert-no-shell"),
 		checkNoPackageManager:      s.probeCheck("assert-no-package-manager"),
