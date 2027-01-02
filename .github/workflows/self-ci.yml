@@ -10,12 +10,12 @@ on:
   # A merge is not tested again on main: the merge queue has tested the
   # very tree it makes.
   merge_group:
-  # Main, every day, which is when ci is released. A scheduled run's failure
-  # goes to whoever last edited the cron line. It is clear of self-renovate,
-  # and normally finishes before self-stall reads the day's runs.
+  # Main, every day, since a tool, an image or a runner can change under it.
+  # A scheduled run's failure goes to whoever last edited the cron line. It
+  # is clear of self-renovate, and normally finishes before
+  # self-release-queue releases main and self-stall reads the day's runs.
   schedule:
     - cron: '37 8 * * *'
-  # From main, releases at once what would wait for the daily run.
   workflow_dispatch:
 
 permissions: {}
@@ -146,78 +146,12 @@ jobs:
           install_args: aqua:casey/just
       - run: just presets
 
-  # On a pull request, the release its merge would be part of, in the run's
-  # summary, from pisati-release's dry run of GitHub's test merge into
-  # main, or that it makes none, when the pull request changes only ci's
-  # own files. required needs it, so a release that would fail stops the
-  # merge.
-  # On any other event every step is skipped and the job succeeds: the
-  # release job's own log says what main releases.
-  release-preview:
-    name: release-preview
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      # Every commit and tag, which the next version is counted from
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      # ci's own Go, and nothing else of its toolchain
-      - uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
-        if: github.event_name == 'pull_request'
-        with:
-          version: ${{ env.MISE_VERSION }}
-          install_args: core:go
-
-      - name: Build ci's tools
-        if: github.event_name == 'pull_request'
-        run: go build -o "${GITHUB_WORKSPACE}/bin/" ./cmd/...
-
-      - name: Preview this pull request's release
-        if: github.event_name == 'pull_request'
-        run: |
-          set -euo pipefail
-          # A tag minted since checkout, which the tool refuses a clone to lack
-          git fetch --quiet --tags origin
-          out=$(bin/pisati-release -sha "${GITHUB_SHA}" -dry-run)
-          version=${out%%$'\n'*}
-          {
-            echo '## Release preview'
-            echo
-            # Anything but a version says merging releases nothing: a
-            # release tag is already here, or nothing a caller uses changed
-            if [[ ! ${version} =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "${out}"
-              exit 0
-            fi
-            kind='the next minor release'
-            if [[ ${version} == v1.0.0 ]]; then
-              kind='the first release'
-            elif [[ ${version} =~ ^v[0-9]+\.0\.0$ ]]; then
-              kind="a major release, because a commit is marked \`Breaking-change:\`"
-            fi
-            echo "This pull request will be part of **${version}**, ${kind}."
-            echo
-            echo "This is a prediction from GitHub's test merge into main: the" \
-              "commit GitHub makes when it merges can carry the pull" \
-              "request's title, which this preview cannot see."
-            echo
-            echo '```markdown'
-            echo "${out#*$'\n\n'}"
-            echo '```'
-          } >> "${GITHUB_STEP_SUMMARY}"
-
   # The one check main's ruleset requires, so the job list can change without
   # touching the ruleset. GitHub counts a skipped required check as passing,
   # so this runs always and treats a skipped or cancelled job as a failure.
   required:
     name: required
-    needs: [lint, presets, test, release-preview]
+    needs: [lint, presets, test]
     if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -245,76 +179,3 @@ jobs:
     permissions:
       statuses: write # set the failing status on the pull request's head commit
       pull-requests: read # read that commit from the pull request number
-
-  # Once a day, and when dispatched from main, main is released if
-  # something callers use has changed since the last release: the next
-  # vX.Y.Z tag at the commit this run tested, as an immutable GitHub
-  # Release whose notes are the commits since the last one
-  # (cmd/pisati-release). Every release opens a pull request in each
-  # caller, which is why no merge makes one. Changes to ci's own files
-  # alone, such as its own workflows, docs, tests and test data, are not
-  # released, and the next release includes them. Callers pin ci at a
-  # release's commit with its tag as the comment, which zizmor and pinact
-  # can check.
-  release:
-    name: release
-    needs: [required]
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    # One at a time, so each counts from the tag the one before it made. The
-    # workflow's own group lets one scheduled and one dispatched run go at
-    # once, so at most one job waits here and none is dropped for a newer.
-    concurrency:
-      group: release
-      cancel-in-progress: false
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    # The App's key is this repository's `renovate` environment secret, and
-    # only main may deploy to that environment, so the job runs from main
-    # alone. Not a deployment, or every release would add one to the
-    # environment's history.
-    environment:
-      name: renovate
-      deployment: false
-    # The App's token makes the tag and the release; this one only reads.
-    permissions:
-      contents: read
-    # The App's token can write ci's contents, so nothing but the Go the
-    # mise step below names installs: mise exec would otherwise install
-    # the rest of mise.toml.
-    env:
-      MISE_AUTO_INSTALL: "false"
-    steps:
-      # Every commit and tag, which the next version is counted from
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      # ci's own Go, and nothing else of its toolchain
-      - uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
-        with:
-          version: ${{ env.MISE_VERSION }}
-          install_args: core:go
-
-      - name: Build ci's tools
-        run: go build -o "${GITHUB_WORKSPACE}/bin/" ./cmd/...
-
-      # Narrowed to this repository and to writing its contents, which a
-      # tag and a release need, and its workflows: main may have moved past
-      # this commit by now, and GitHub refuses a release of a commit whose
-      # workflows differ from main's to a token that may not write them.
-      # Minted last, just before it is used.
-      - id: token
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
-          repositories: ci
-          permission-contents: write
-          permission-workflows: write
-
-      - name: Release this commit
-        env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
-          GH_REPO: ${{ github.repository }}
-        run: bin/pisati-release -sha "${GITHUB_SHA}"

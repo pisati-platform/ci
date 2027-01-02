@@ -37,11 +37,11 @@ import (
 
 // mustGuard are jobs the derived set must hold, so that a parser
 // regression cannot empty it unnoticed: those whose permissions hold a
-// write scope and that run steps of their own, and the two that mint a
+// write scope and that run steps of their own, and the three that mint a
 // GitHub App token in a step.
 var mustGuard = []string{
 	"app-check.yml/scan", "app-publish.yml/publish", "codeql.yml/analyze", "merge-queue.yml/mark",
-	"scorecard.yml/scorecard", "renovate.yml/renovate", "self-ci.yml/release",
+	"scorecard.yml/scorecard", "renovate.yml/renovate", "release-please.yml/release-please", "release-queue.yml/queue",
 }
 
 // TestWriteScopedJobsInstallOnlyWhatTheyName runs check over every
@@ -1232,54 +1232,6 @@ func hostRuleForDHI(workflow string) error {
 // the username and the token as JSON strings when the caller passes
 // both, and [] otherwise.
 const hostRulesExpr = `${{ inputs.dhi-username != '' && secrets.DHI_TOKEN != '' && format('[{{"matchHost":"dhi.io","hostType":"docker","username":{0},"password":{1}}}]', toJSON(inputs.dhi-username), toJSON(secrets.DHI_TOKEN)) || '[]' }}`
-
-// TestSelfCIReleaseCondition checks that ci is released by the daily run
-// and by a dispatch, from main, and never by a merge; and that the token
-// of the release job may write workflows, without which GitHub refuses a
-// release of a commit main has since moved past with a workflow changed.
-func TestSelfCIReleaseCondition(t *testing.T) {
-	t.Parallel()
-	selfCI := readWorkflows(t)["self-ci.yml"]
-	if err := releasesDaily(selfCI); err != nil {
-		t.Errorf("self-ci.yml: %v", err)
-	}
-	for name, mutant := range map[string]string{
-		"a push trigger":        strings.Replace(selfCI, "  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n    branches: [main]\n", 1),
-		"no dispatch":           strings.Replace(selfCI, " || github.event_name == 'workflow_dispatch')", ")", 1),
-		"any branch":            strings.Replace(selfCI, " && github.ref == 'refs/heads/main'", "", 1),
-		"no write to workflows": strings.Replace(selfCI, "          permission-workflows: write\n", "", 1),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if mutant == selfCI {
-				t.Fatal("the change changed nothing")
-			}
-			if releasesDaily(mutant) == nil {
-				t.Error("passes self-ci.yml with " + name)
-			}
-		})
-	}
-}
-
-// releasesDaily returns an error unless the workflow has no push trigger
-// and its release job has exactly the condition it must and a token that
-// may write contents and workflows.
-func releasesDaily(workflow string) error {
-	const condition = "    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'\n"
-	if strings.Contains(workflow, "\n  push:") {
-		return errors.New("a push triggers it")
-	}
-	_, release, ok := strings.Cut(workflow, "\n  release:\n")
-	if !ok {
-		return errors.New("no release job")
-	}
-	for _, want := range []string{condition, "          permission-contents: write\n", "          permission-workflows: write\n"} {
-		if !strings.Contains(release, want) {
-			return fmt.Errorf("the release job lacks %q", strings.TrimSpace(want))
-		}
-	}
-	return nil
-}
 
 // TestRenovateHasNoDockerSocket checks that renovate.yml gives Renovate's
 // container no Docker socket, which is root on the runner, and no volume
