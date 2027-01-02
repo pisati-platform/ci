@@ -23,12 +23,16 @@
   ],
   "packageRules": [
     {
-      "description": "Renovate's own image moves only on Mondays and Tuesdays (UTC). Each move of this pin is a release of ci, which opens a pull request in every repository, and Renovate ships several times a day. The image has its own group, since a schedule on the shared workflow pins group would hold every action in it to those days. Its two copies, in renovate.yml and the justfile, are read by two managers and move together; the preset's ci: prefix does not reach the second's, so it is set here.",
+      "description": "A caller runs these: the actions, the images and the tools ci's workflows pin, its Go modules, and Docker's seccomp profile. So an update of one is a fix, and leads to a release. A tool in mise.toml is ci's own and stays a chore.",
+      "matchManagers": ["github-actions", "gomod", "custom.regex"],
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Renovate's own image moves only on Mondays and Tuesdays (UTC). Each move of this pin is a release of ci, which opens a pull request in every repository, and Renovate ships several times a day. The image has its own group, since a schedule on the shared workflow pins group would hold every action in it to those days. Its two copies, in renovate.yml and the justfile, are read by two managers and move together.",
       "matchDepNames": [
         "ghcr.io/renovatebot/renovate"
       ],
       "groupName": "renovate image",
-      "commitMessagePrefix": "ci:",
       "schedule": [
         "* * * * 1-2"
       ]
@@ -37,7 +41,6 @@
       "description": "A new Docker default seccomp profile moves ci's copy with it, in the same pull request, rewritten from the new commit by ci's own command, which renovate.yml allows, with the copy's sha256 in contract/seccomp.go, which a test holds the copy to. The copy is what the contract checks a declared profile against.",
       "matchManagers": ["custom.regex"],
       "matchDepNames": ["moby/profiles"],
-      "commitMessagePrefix": "contract:",
       "postUpgradeTasks": {
         "commands": ["go run ./cmd/pisati-seccomp-default"],
         "fileFilters": ["contract/seccomp/docker-default.json", "contract/seccomp.go"],

@@ -19,10 +19,35 @@ change to it takes effect everywhere on its merge, with no pin to hold it.
 
 **No other AI/LLM attribution in any format may appear in a git message.**
 
-Linux-kernel style: a `subsystem: short description` subject under 75
-characters in imperative mood ("fix", not "fixed" or "fixes"), a blank line,
-then a body wrapped at ~75 columns saying why the change is needed rather
-than only what it does.
+[Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/):
+`type(area): subject`, such as `fix(scan): read an empty report`. The area
+is optional. The subject is in imperative mood ("fix", not "fixed" or
+"fixes"). Then a blank line, and a body wrapped at ~75 columns saying why
+the change is needed rather than only what it does.
+
+The types, and no others. Pick one by what a caller notices: the first
+four are listed in the release notes, the others are not.
+
+- `feat`: something new that a caller can use
+- `fix`: a fault repaired, or a dependency a caller runs updated
+- `perf`: the same result, faster or with less memory
+- `revert`: an earlier change taken back
+- `docs`: documentation alone
+- `test`: tests alone
+- `refactor`: code rewritten, with the same behaviour
+- `build`: how something is built
+- `ci`: ci's own workflows
+- `chore`: everything else, such as an update of a tool only ci uses
+
+A pull request is squashed, and **its title becomes the first line of the
+commit on main**. So the title follows the same form, and `pr-title.yml`
+checks it. Keep the title at 65 characters or fewer, since GitHub adds the
+pull request's number.
+
+release-please reads the whole message of each commit on main. So never
+write a `Release-As:` line in a commit's body, and never start a paragraph
+there like a subject, such as `fix: …`, unless it should be a second entry
+in the release notes.
 
 These two lines MUST end EVERY body:
 
@@ -36,24 +61,22 @@ E.g. `Assisted-by: <Claude:claude-4.6-opus>` for Claude Opus 4.6;
   signatures. Renovate's merges are squashes, which GitHub signs
 - Write commit messages as if a human wrote them, and say why, not what
 
-A change that breaks callers, by README.md's "What breaks a caller", adds
-a `Breaking-change: <what>` trailer, in the trailer block just above those
-two lines:
+A change that breaks callers, by README.md's "What breaks a caller", has a
+`!` before the colon, in the pull request's title too, and a
+`BREAKING CHANGE: <what breaks>` line directly above those two lines:
 
 ```
-Breaking-change: lint.yml no longer takes a dhi-username input
+feat(lint)!: read the DHI login from the environment
+
+Why the change is needed.
+
+BREAKING CHANGE: lint.yml no longer takes the input dhi-username.
 Developed-by: Aryan Ameri <github@aryan.ameri.coffee>
 Assisted-by: <NAME_OF_LLM_MODEL>
 ```
 
-It makes the next release major, and its text opens the release notes.
-Any line of a commit message that starts, after optional blanks and an
-optional `*` or `-` bullet followed by blanks, with `Breaking-change`, in
-any case, then optional blanks and `:`, counts wherever it stands, so a
-squash merge's body, which lists each squashed commit's message, keeps
-the mark. The words mid-sentence do not count, so when wrapping a body
-that mentions them, never let a line of prose begin with them. When
-unsure whether a change breaks callers, mark it: a needless major only
+It makes the next release major, and its text stands in the release notes.
+When unsure whether a change breaks callers, mark it: a needless major only
 waits for an approval.
 
 ## Releases
@@ -166,9 +189,11 @@ and shfmt with its defaults.
 - Every action is pinned to a full SHA with its version as a comment
   (`just actions-pin`). A caller's refs to ci name a release:
   `@<commit> # vX.Y.Z`.
-- Actions come from GitHub, or from `docker/login-action`,
-  `docker/setup-buildx-action`, `jdx/mise-action`, `ossf/scorecard-action`
-  and `renovatebot/github-action`. pisati-platform/infra lists them for the
+- Actions come from GitHub, or are one of
+  `amannn/action-semantic-pull-request`, `docker/login-action`,
+  `docker/setup-buildx-action`, `googleapis/release-please-action`,
+  `jdx/mise-action`, `ossf/scorecard-action` and
+  `renovatebot/github-action`. pisati-platform/infra lists them for the
   organisation: an action it does not list runs nowhere.
 - `scorecard.yml` keeps the shape Scorecard asks for: no `run:` step, no
   `env` or `defaults` at the top or on the job.
@@ -191,9 +216,10 @@ and shfmt with its defaults.
 ## Renovate presets
 
 Every rule in `renovate/default.json` carries a `description` saying why it
-exists. Keep that when adding one. A custom manager cannot carry
-`commitMessagePrefix`; give its depNames a `custom.regex` packageRule
-instead. `internal/workflows` reads the preset's own `matchStrings`, and
+exists. Keep that when adding one. Renovate writes Conventional Commits:
+every update is a `chore(deps)`, unless the repository's own
+`renovate.json` sets `semanticCommitType` to `fix`, for what it ships.
+`internal/workflows` reads the preset's own `matchStrings`, and
 pisati-platform/infra's `internal/repotest` holds a copy of the one for
 `MISE_VERSION` (`miseMarker`): change the two together, since a copy that
 drifts passes while Renovate stops moving the pin.

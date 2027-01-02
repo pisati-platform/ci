@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# The title check for ci's own pull requests, through pr-title.yml from
+# this same commit, so every change to it runs here first.
+name: self-pr-title
+
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize]
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pr-title:
+    name: pr-title
+    # A job-level call, which GitHub resolves from this commit before any
+    # step runs, so no checkout can stand in for it. The $/ form zizmor asks
+    # for is one actionlint 1.7.12 cannot parse yet.
+    uses: ./.github/workflows/pr-title.yml # zizmor: ignore[self-repository] see above
+    permissions:
+      pull-requests: read # read the title as it is now
