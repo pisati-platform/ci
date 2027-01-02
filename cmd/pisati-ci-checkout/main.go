@@ -105,7 +105,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 // checkout checks pisati-platform/ci out into dir's .ci at the pinned commit,
 // and says what it did on stdout.
-func checkout(ctx context.Context, dir string, stdout io.Writer) error {
+func checkout(ctx context.Context, dir string, stdout io.Writer) (err error) {
 	sha, err := pin(dir)
 	if err != nil {
 		return err
@@ -114,7 +114,7 @@ func checkout(ctx context.Context, dir string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() { err = errors.Join(err, root.Close()) }()
 	ci := filepath.Join(dir, ciDir)
 	fi, err := root.Lstat(ciDir)
 	switch {
@@ -262,5 +262,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 // complain writes one line to stderr, after the command's name. A failed
 // write has nowhere better to go.
 func complain(stderr io.Writer, format string, args ...any) {
-	_, _ = fmt.Fprintf(stderr, name+": "+format+"\n", args...)
+	if _, err := fmt.Fprintf(stderr, name+": "+format+"\n", args...); err != nil {
+		return
+	}
 }
