@@ -19,8 +19,7 @@ var needsContainer = map[string]bool{
 	checkRuntimeUser: true, checkCaps: true, checkNoNewPrivs: true, checkSeccomp: true, checkReadOnly: true,
 	checkNoVolume: true, checkWritableMounts: true, checkPID1: true, checkNoShell: true, checkNoPackageManager: true,
 	checkListeners: true, checkNoEgress: true, checkHealthProbe: true, checkEngineHealthy: true, checkHealthPortOnly: true,
-	checkHealthOnAppPort: true,
-	checkHostConfig:      true,
+	checkHealthOnAppPort: true, checkHostConfig: true, checkRootOwned: true,
 }
 
 // failure is a record a mutant must make FAIL: the check that makes it,
@@ -99,6 +98,13 @@ func TestContractMutants(t *testing.T) {
 				{checkNoFileCapabilityXattr, xattrRecord, []string{"/usr/local/bin/minimal"}},
 			},
 			unstartable: true,
+		},
+		{
+			name: "server-owned", dir: "server-owned",
+			fails: []failure{{
+				checkRootOwned, "/usr/local/bin/minimal is root's, and no other user can write it",
+				[]string{"uid 65532, gid 65532"},
+			}},
 		},
 		{
 			name: "healthcheck", dir: "healthcheck",

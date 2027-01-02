@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# The fixture with its binary given to the user it runs as, which could
+# then change it.
+
+# The Go fixture, which the test builds and passes in
+ARG FIXTURE
+
+FROM ${FIXTURE} AS fixture
+
+FROM fixture
+COPY --from=fixture --chown=65532:65532 /usr/local/bin/minimal /usr/local/bin/minimal

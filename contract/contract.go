@@ -23,6 +23,10 @@
 //     it;
 //   - read-only: creating /.pisati-write-probe fails because the root is
 //     mounted read-only;
+//   - root-owned: the file Config.Exec's first word names, after any
+//     symbolic link, is uid and gid 0's, and no other user may write it,
+//     so the container's user cannot change what it runs. No other file is
+//     checked: an image may rightly give its state folder to 65532;
 //   - no-volume: the image declares no VOLUME, the mounts the engine
 //     reports (Mounts and HostConfig.Tmpfs) are exactly tmpfs /tmp plus
 //     Config.Mounts, beside the probe's own volume, and that volume is
@@ -175,7 +179,8 @@ type Config struct {
 	// network, its first word an absolute path to one of the app's own
 	// binaries, such as ["/usr/local/bin/app", "version"]:
 	// file-capability runs it, and the kernel refuses to execute a binary
-	// that carries an effective file capability.
+	// that carries an effective file capability. root-owned checks who owns
+	// that binary.
 	Exec []string
 	// ExtraTCPPorts are the TCP ports the app listens on in this
 	// configuration beside AppPort and HealthPort, such as a Gopher
@@ -397,6 +402,7 @@ const (
 	checkFileCapability        = "file-capability"
 	checkCaps                  = "caps"
 	checkReadOnly              = "read-only"
+	checkRootOwned             = "root-owned"
 	checkPID1                  = "pid1"
 	checkNoShell               = "no-shell"
 	checkListeners             = "listeners"
@@ -422,8 +428,8 @@ var scenarioChecks = map[string]bool{checkHealthProbe: true, checkEngineHealthy:
 // allChecks is every check, in the order Check runs and returns them.
 var allChecks = []string{
 	checkDefaultUser, checkRuntimeUser, checkFileCapability, checkNoFileCapabilityXattr, checkCaps, checkNoNewPrivs,
-	checkSeccomp, checkReadOnly, checkNoVolume, checkWritableMounts, checkPID1, checkNoShell, checkNoPackageManager,
-	checkListeners, checkNoEgress, checkHealthcheckConfig, checkHealthProbe, checkEngineHealthy, checkHealthPortOnly,
+	checkSeccomp, checkReadOnly, checkRootOwned, checkNoVolume, checkWritableMounts, checkPID1, checkNoShell,
+	checkNoPackageManager, checkListeners, checkNoEgress, checkHealthcheckConfig, checkHealthProbe, checkEngineHealthy, checkHealthPortOnly,
 	checkHostConfig,
 }
 
@@ -495,6 +501,7 @@ func check(ctx context.Context, tb testing.TB, given *Config, loosen []string) [
 		checkNoNewPrivs:            s.probeCheck("assert-no-new-privs"),
 		checkSeccomp:               s.probeCheck("assert-seccomp"),
 		checkReadOnly:              s.probeCheck("assert-read-only"),
+		checkRootOwned:             s.probeCheck("assert-root-owned", cfg.Exec[0]),
 		checkNoVolume:              s.noVolume,
 		checkWritableMounts:        s.probeCheck("assert-writable-mounts", s.mountTargets(engine.Name())...),
 		checkPID1:                  s.probeCheck("assert-pid1", cfg.PID1...),
