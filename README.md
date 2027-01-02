@@ -1635,7 +1635,9 @@ look: two release pull requests are open, another author made one, or the
 release workflow failed.
 
 GitHub accepts no push to a pull request that is in the queue, so the notes
-of a queued release pull request cannot change.
+of a queued release pull request cannot change. If another pull request
+gets into the queue just before it, the job takes it out again, and the next
+day's run queues it with new notes.
 
 | Input | Type | What |
 |---|---|---|

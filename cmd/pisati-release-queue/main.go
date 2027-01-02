@@ -13,7 +13,8 @@
 // pending`. It is queued when automerge is on, LOGIN made it, the workflow
 // FILE that runs release-please has succeeded for main's newest commit,
 // its checks are green, and the merge queue is empty. It is queued at the
-// commit those checks ran on. -dry-run only says what would be done.
+// commit those checks ran on, and taken out again if another pull request
+// got in before it. -dry-run only says what would be done.
 //
 // It reads and writes through gh, with GH_TOKEN. That must be a GitHub
 // App's token that may write contents and pull requests: GitHub starts no
@@ -101,9 +102,13 @@ func run(ctx context.Context, args []string, r execx.Runner, stdout, stderr io.W
 		return 1
 	}
 	if decision.Enqueue != nil && !*dryRun {
-		if err = gh.Enqueue(ctx, decision.Enqueue); err != nil {
+		var stayed bool
+		if stayed, err = gh.Enqueue(ctx, decision.Enqueue); err != nil {
 			complain(stderr, "queue #%d: %v", decision.Enqueue.Number, err)
 			return 1
+		}
+		if !stayed {
+			decision.Why = fmt.Sprintf("wait: another pull request got into the queue before #%d, which was taken out again", decision.Enqueue.Number)
 		}
 	}
 	if _, err = fmt.Fprintln(stdout, decision.Why); err != nil {

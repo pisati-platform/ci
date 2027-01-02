@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -40,11 +41,19 @@ func reads() []execx.Call {
 
 // TestEnqueueNamesTheHead sees the pull request queued by its ID and at
 // the head whose checks were read, so that one pushed to meanwhile is
-// refused by GitHub, and sees -dry-run queue nothing.
+// refused by GitHub, and sees -dry-run queue nothing. A pull request
+// overtaken on its way into the queue must leave it: GitHub would merge it
+// with notes that miss what is merged before it.
 func TestEnqueueNamesTheHead(t *testing.T) {
 	t.Parallel()
-	enqueue := execx.Call{
-		Argv:   []string{"gh", "api", "graphql", "-f", "query=" + releasequeue.EnqueueMutation, "-f", "id=PR_9", "-f", "oid=abc"},
+	enqueue := func(place int) execx.Call {
+		return execx.Call{
+			Argv:   []string{"gh", "api", "graphql", "-f", "query=" + releasequeue.EnqueueMutation, "-f", "id=PR_9", "-f", "oid=abc"},
+			Result: execx.Result{Stdout: fmt.Appendf(nil, `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":%d}}}}`, place)},
+		}
+	}
+	dequeue := execx.Call{
+		Argv:   []string{"gh", "api", "graphql", "-f", "query=" + releasequeue.DequeueMutation, "-f", "id=PR_9"},
 		Result: execx.Result{Stdout: []byte(`{"data":{}}`)},
 	}
 	for name, tt := range map[string]struct {
@@ -52,7 +61,11 @@ func TestEnqueueNamesTheHead(t *testing.T) {
 		calls []execx.Call
 		want  string
 	}{
-		"queues":  {append(args, "-automerge=true"), append(reads(), enqueue), "enqueue: #9 at abc\n"},
+		"queues": {append(args, "-automerge=true"), append(reads(), enqueue(1)), "enqueue: #9 at abc\n"},
+		"overtaken": {
+			append(args, "-automerge=true"), append(reads(), enqueue(2), dequeue),
+			"wait: another pull request got into the queue before #9, which was taken out again\n",
+		},
 		"dry run": {append(args, "-automerge=true", "-dry-run"), reads(), "enqueue: #9 at abc\n"},
 		"paused":  {append(args, "-automerge=false"), reads(), "wait: automerge is paused\n"},
 	} {

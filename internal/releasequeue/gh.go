@@ -27,6 +27,9 @@ const StateQuery = `query($owner:String!,$name:String!){repository(owner:$owner,
 const EnqueueMutation = `mutation($id:ID!,$oid:GitObjectID!){` +
 	`enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$oid}){mergeQueueEntry{position}}}`
 
+// DequeueMutation takes a pull request out of the merge queue.
+const DequeueMutation = `mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position}}}`
+
 // GH reads a repository's state, and queues its release pull request,
 // through the gh CLI and the token it finds in GH_TOKEN. That must be a
 // GitHub App's: what GITHUB_TOKEN queues starts no merge_group run.
@@ -138,10 +141,36 @@ func (g GH) newestRun(ctx context.Context, sha string) (Run, error) {
 	return Run(answer.Runs[0]), nil
 }
 
-// Enqueue adds pr to the merge queue, at the head [GH.Read] read.
-func (g GH) Enqueue(ctx context.Context, pr *PullRequest) error {
-	_, err := g.graphql(ctx, EnqueueMutation, "id="+pr.ID, "oid="+pr.HeadOID)
-	return err
+// Enqueue adds pr to the merge queue, at the head [GH.Read] read, and says
+// whether it stayed there. Another pull request can enter the queue after
+// Read and before this. It would be merged first, and since GitHub accepts
+// no push to a queued pull request, pr would be merged after it with a
+// version and notes that know nothing of it. So unless pr is first, it is
+// taken out again. Nothing overtakes the first one.
+func (g GH) Enqueue(ctx context.Context, pr *PullRequest) (bool, error) {
+	out, err := g.graphql(ctx, EnqueueMutation, "id="+pr.ID, "oid="+pr.HeadOID)
+	if err != nil {
+		return false, err
+	}
+	var answer struct {
+		Data struct {
+			EnqueuePullRequest struct {
+				MergeQueueEntry struct {
+					Position int `json:"position"`
+				} `json:"mergeQueueEntry"`
+			} `json:"enqueuePullRequest"`
+		} `json:"data"`
+	}
+	if err = json.Unmarshal(out, &answer); err != nil {
+		return false, fmt.Errorf("decode its place in the queue: %w", err)
+	}
+	if answer.Data.EnqueuePullRequest.MergeQueueEntry.Position == 1 {
+		return true, nil
+	}
+	if _, err = g.graphql(ctx, DequeueMutation, "id="+pr.ID); err != nil {
+		return false, fmt.Errorf("it is not first, and could not be taken out again: %w", err)
+	}
+	return false, nil
 }
 
 // graphql sends query with its variables, each as name=value.
