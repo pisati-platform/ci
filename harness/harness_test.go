@@ -140,6 +140,25 @@ func TestArgvPodmanHealthCmd(t *testing.T) {
 	}
 }
 
+// TestArgvConfinedMount sees a Confined mount get its flags on Podman
+// alone: Docker refuses them for a volume.
+func TestArgvConfinedMount(t *testing.T) {
+	t.Parallel()
+
+	spec := &RunSpec{Image: "img", Mounts: []Mount{
+		{Source: "data", Target: "/data", Volume: true, Confined: true},
+		{Source: "conf", Target: "/conf", Volume: true, ReadOnly: true, Confined: true},
+	}}
+	for engine, want := range map[string][]string{
+		"podman": {"-v", "data:/data:noexec,nosuid,nodev", "-v", "conf:/conf:ro,noexec,nosuid,nodev"},
+		"docker": {"-v", "data:/data", "-v", "conf:/conf:ro"},
+	} {
+		if argv := newEngine(engine, nil).Argv(spec); count(argv, want) != 1 {
+			t.Errorf("%s Argv = %q, want it to hold %q once", engine, argv, want)
+		}
+	}
+}
+
 func TestArgv(t *testing.T) {
 	t.Parallel()
 

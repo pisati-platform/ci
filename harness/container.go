@@ -97,6 +97,9 @@ type Mount struct {
 	// directory's absolute path. Target is the absolute path inside.
 	Source, Target   string
 	Volume, ReadOnly bool
+	// Confined mounts it noexec, nosuid and nodev. Only Podman can: Docker
+	// refuses these flags for a volume, so on Docker it changes nothing.
+	Confined bool
 }
 
 // RunSpec is one container to run: the image and every flag it runs with.
@@ -183,8 +186,15 @@ func (e Engine) argv(spec *RunSpec, mode string) []string {
 	}
 	for _, m := range spec.Mounts {
 		v := m.Source + ":" + m.Target
+		var options []string
 		if m.ReadOnly {
-			v += ":ro"
+			options = append(options, "ro")
+		}
+		if m.Confined && e.name == "podman" {
+			options = append(options, "noexec", "nosuid", "nodev")
+		}
+		if len(options) > 0 {
+			v += ":" + strings.Join(options, ",")
 		}
 		argv = append(argv, "-v", v)
 	}

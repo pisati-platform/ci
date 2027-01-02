@@ -108,3 +108,25 @@ func (env *Env) leadsSomewhere(p string) string {
 		return fmt.Sprintf("a symbolic link not followed (errno %d: %s), so its target may be there", int(errno), errnoText(errno))
 	}
 }
+
+// assertRootOwned checks that the file at a path, after any symbolic link
+// there, is root's own, by user and group, and that no other user may
+// write it: the container's user cannot change what it runs.
+func (env *Env) assertRootOwned(_ context.Context, out *probekit.Output, args []string) error {
+	info, err := os.Stat(env.path(args[0]))
+	if err != nil {
+		return fmt.Errorf("cannot look up %s: %s", args[0], errnoText(err))
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("the owner of %s is not known", args[0])
+	}
+	access := "not writable by group or others"
+	if perm := info.Mode().Perm(); perm&0o022 != 0 {
+		access = fmt.Sprintf("writable by group or others (mode %04o)", perm)
+	}
+	out.Equal(args[0]+" is root's, and no other user can write it",
+		"uid 0, gid 0, not writable by group or others",
+		fmt.Sprintf("uid %d, gid %d, %s", st.Uid, st.Gid, access))
+	return nil
+}

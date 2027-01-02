@@ -1248,3 +1248,21 @@ func TestFileCapabilityRecord(t *testing.T) {
 		}
 	}
 }
+
+// TestMountTargets sees writable-mounts set aside each of the app's mounts
+// but one the engine was told to confine, which it must check.
+func TestMountTargets(t *testing.T) {
+	t.Parallel()
+	s := &suite{mounts: []harness.Mount{
+		{Source: "plain", Target: "/plain", Volume: true},
+		{Source: "confined", Target: "/confined", Volume: true, Confined: true},
+	}}
+	for engine, want := range map[string][]string{
+		"podman": {"/plain"},
+		"docker": {"/plain", "/confined"},
+	} {
+		if got := s.mountTargets(engine); !slices.Equal(got, want) {
+			t.Errorf("on %s: %q, want %q", engine, got, want)
+		}
+	}
+}

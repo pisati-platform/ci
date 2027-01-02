@@ -108,6 +108,7 @@ func TestCommands(t *testing.T) {
 
 	want := []string{
 		"assert-caps", "assert-listeners", "assert-no-shell", "assert-pid1", "assert-read-only",
+		"assert-root-owned",
 		"http-request", "is-file", "parse-listeners", "probe-egress", "user",
 	}
 	commands := Commands(HostEnv())

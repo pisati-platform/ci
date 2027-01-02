@@ -4,11 +4,16 @@
 package coreprobe
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/pisati-platform/ci/harness/probekit"
 )
@@ -30,10 +35,14 @@ const noCapabilities = "0000000000000000"
 // told.
 var capabilitySets = []string{"CapEff", "CapPrm", "CapInh", "CapBnd", "CapAmb"}
 
+// childOfPID1 is the status line of a process whose parent is PID 1.
+var childOfPID1 = regexp.MustCompile(`(?m)^PPid:[ \t]*1[ \t]*$`)
+
 // assertPID1 checks PID 1's whole argv, as the kernel keeps it, against
 // the one given, and its comm against the executable's name. A
 // supervisor, an init the engine added, or a bootstrap that never handed
-// over to the server all leave something else there.
+// over to the server all leave something else there. It then checks that
+// PID 1 has no child process.
 func (env *Env) assertPID1(_ context.Context, out *probekit.Output, argv []string) error {
 	comm, err := env.readProc("1/comm")
 	if err != nil {
@@ -48,7 +57,43 @@ func (env *Env) assertPID1(_ context.Context, out *probekit.Output, argv []strin
 	}
 	found := strings.Split(strings.TrimSuffix(raw, "\x00"), "\x00")
 	out.Equal("PID 1 argv", jsonList(argv), jsonList(found))
+
+	children, err := env.children()
+	if err != nil {
+		return err
+	}
+	out.Equal("PID 1 has no child process", "none", cmp.Or(strings.Join(children, ", "), "none"))
 	return nil
+}
+
+// children returns PID 1's child processes, each as "<pid> <comm>". What
+// the engine runs in the container, the health check and the probe, has no
+// parent there, and so is none of them. A process that ended before its
+// status was read is left out.
+func (env *Env) children() ([]string, error) {
+	entries, err := fs.ReadDir(env.Proc, ".")
+	if err != nil {
+		return nil, errors.New("cannot list /proc")
+	}
+	var children []string
+	for _, e := range entries {
+		pid := e.Name()
+		if _, err := strconv.Atoi(pid); err != nil {
+			continue
+		}
+		status, err := fs.ReadFile(env.Proc, pid+"/status")
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot read /proc/%s/status", pid)
+		}
+		if childOfPID1.Match(status) {
+			comm, _ := fs.ReadFile(env.Proc, pid+"/comm")
+			children = append(children, pid+" "+strings.TrimSpace(string(comm)))
+		}
+	}
+	return children, nil
 }
 
 // statusField returns the value of field in a status file: the text after

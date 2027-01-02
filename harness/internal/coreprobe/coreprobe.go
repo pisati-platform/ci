@@ -54,16 +54,17 @@ func HostEnv() *Env {
 // Commands returns the core probe's subcommands over env.
 func Commands(env *Env) map[string]probekit.Command {
 	return map[string]probekit.Command{
-		"assert-pid1":      {Args: []string{"argv"}, Variadic: true, Run: env.assertPID1},
-		"assert-caps":      {Run: env.assertCaps},
-		"assert-no-shell":  {Run: env.assertNoShell},
-		"assert-read-only": {Run: env.assertReadOnly},
-		"assert-listeners": {Args: []string{"tcp-port"}, Variadic: true, Run: env.assertListeners},
-		"probe-egress":     {Run: env.probeEgress},
-		"user":             {Run: env.user},
-		"http-request":     {Args: []string{"method", "url", "headers", "body"}, Run: httpRequest},
-		"parse-listeners":  {Args: []string{"tcp-table", "udp-table", "fd-targets"}, Run: parseListeners},
-		"is-file":          {Args: []string{"path"}, Run: env.isFile},
+		"assert-pid1":       {Args: []string{"argv"}, Variadic: true, Run: env.assertPID1},
+		"assert-caps":       {Run: env.assertCaps},
+		"assert-no-shell":   {Run: env.assertNoShell},
+		"assert-read-only":  {Run: env.assertReadOnly},
+		"assert-root-owned": {Args: []string{"path"}, Run: env.assertRootOwned},
+		"assert-listeners":  {Args: []string{"tcp-port"}, Variadic: true, Run: env.assertListeners},
+		"probe-egress":      {Run: env.probeEgress},
+		"user":              {Run: env.user},
+		"http-request":      {Args: []string{"method", "url", "headers", "body"}, Run: httpRequest},
+		"parse-listeners":   {Args: []string{"tcp-table", "udp-table", "fd-targets"}, Run: parseListeners},
+		"is-file":           {Args: []string{"path"}, Run: env.isFile},
 
 		"assert-no-new-privs":       {Run: env.assertNoNewPrivs},
 		"assert-seccomp":            {Run: env.assertSeccomp},
