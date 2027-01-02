@@ -240,6 +240,15 @@ jobs:
           #   from the chroma that go.mod pins;
           # - go run ./cmd/gentemml copies Temml's script, stylesheet and
           #   fonts from the temml package pnpm installs;
+          # - go run ./cmd/editorfixtures writes the rich editor's test files
+          #   from the Tiptap and ProseMirror packages pnpm installs;
+          # - go test ./internal/maths with -update-golden writes what Temml
+          #   draws for each of the maths test formulas;
+          # - the two curl commands write IANA's lists of special-purpose
+          #   addresses, IPv4 and IPv6, as www.iana.org serves them; with no
+          #   -L, curl follows no redirect to another host;
+          # - go mod tidy in test/acceptance gives that module's go.mod and
+          #   go.sum the versions of the root module it requires;
           # - go run ./cmd/modsync keeps a repository's test module, such as
           #   pisati's test/acceptance, in step with the root after each Go
           #   update;
@@ -265,6 +274,11 @@ jobs:
             "^go run \\./cmd/genicons$",
             "^go run \\./cmd/genchroma$",
             "^go run \\./cmd/gentemml$",
+            "^go run \\./cmd/editorfixtures$",
+            "^go test \\./internal/maths -run TestRendersCorpus -args -update-golden$",
+            "^curl -fsS -o internal/outbound/testdata/iana-ipv4-special-registry-1\\.csv https://www\\.iana\\.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry-1\\.csv$",
+            "^curl -fsS -o internal/outbound/testdata/iana-ipv6-special-registry-1\\.csv https://www\\.iana\\.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry-1\\.csv$",
+            "^go -C test/acceptance mod tidy$",
             "^go run \\./cmd/modsync$",
             "^go run \\./cmd/pisati-seccomp-default$",
             "^go run \\./cmd/pisati-ci-checkout$"]
