@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# Once a day, puts the calling repository's release pull request, which
+# release-please.yml keeps, in the merge queue. Merging it makes the
+# release. So a repository is released at most once a day, with no person,
+# and only when something worth a release has changed: without such a change
+# there is no release pull request. The caller runs on a daily schedule, and
+# on `workflow_dispatch` for a release that cannot wait.
+#
+# pisati-release-queue decides, and its one line says what it did. It queues
+# nothing while the release pull request's checks are not green, while
+# release-please has not finished for main's newest commit, or while other
+# pull requests are in the queue. The next day's run tries again.
+#
+# It acts as the organisation's pisati-platform-renovate App, with the key
+# from the caller's `renovate` environment. GitHub starts no merge queue
+# check for what GITHUB_TOKEN queues.
+#
+# The calling job grants nothing: `permissions: {}`.
+name: release-queue
+
+on:
+  workflow_call:
+    inputs:
+      automerge:
+        description: The kill switch, true only while the caller's automerge variable is `enabled`
+        type: boolean
+        required: true
+      release-workflow:
+        description: The file name of the caller's workflow that calls release-please.yml
+        type: string
+        default: release.yml
+    secrets:
+      RENOVATE_APP_PRIVATE_KEY:
+        description: The pisati-platform-renovate App's private key, the caller's `renovate` environment secret
+        required: true
+
+permissions: {}
+
+env:
+  # The mise release jdx/mise-action installs. Renovate moves it.
+  # renovate: datasource=github-releases depName=jdx/mise
+  MISE_VERSION: 2026.12.23
+  # mise gives a failed tool download 3 retries, over about 5 seconds. 5
+  # retries wait up to about 35 seconds (200ms, 1s, 4s, then 15s each, with
+  # jitter), enough to outlast a short outage of the download host.
+  MISE_HTTP_RETRIES: "5"
+  # Go's default GOPROXY falls back to the origin only on a 404 or 410; the
+  # `|` also falls back on a timeout or any other proxy error. go.sum and
+  # GOSUMDB still check every module.
+  GOPROXY: https://proxy.golang.org|direct
+
+# Named, bash also gets pipefail, so a command that fails before a pipe
+# fails its step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  queue:
+    name: queue
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # For the App's key, not a deployment, as in renovate.yml.
+    environment:
+      name: renovate
+      deployment: false
+    permissions: {}
+    # The job holds the App token, so mise installs the Go ci's tool needs
+    # and nothing more.
+    env:
+      MISE_AUTO_INSTALL: "false"
+    steps:
+      # Fetched anonymously, as renovate.yml does: pisati-platform/ci is
+      # public.
+      - name: Fetch pisati-platform/ci at this workflow's commit
+        env:
+          CI_REPOSITORY: ${{ job.workflow_repository }}
+          CI_SHA: ${{ job.workflow_sha }}
+        run: |
+          git init -q .ci
+          git -C .ci fetch -q --depth 1 "https://github.com/${CI_REPOSITORY}" "${CI_SHA}"
+          git -C .ci checkout -q --detach FETCH_HEAD
+
+      - uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          working_directory: .ci
+          install_args: core:go
+          # What a release is made with comes from no cache
+          cache: "false"
+
+      - name: Build ci's tool
+        run: go -C .ci build -o "${GITHUB_WORKSPACE}/.ci/bin/" ./cmd/pisati-release-queue
+
+      # Narrowed to the calling repository and to what queueing a pull
+      # request and reading its checks and runs need. Minted last, just
+      # before it is used.
+      - id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-checks: read
+          permission-contents: write
+          permission-pull-requests: write
+          permission-statuses: read
+
+      - name: Queue the release pull request
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          AUTOMERGE: ${{ inputs.automerge }}
+          RELEASE_WORKFLOW: ${{ inputs.release-workflow }}
+        run: |
+          .ci/bin/pisati-release-queue -repo "${GITHUB_REPOSITORY}" \
+            -workflow "${RELEASE_WORKFLOW}" \
+            -author 'pisati-platform-renovate[bot]' \
+            -automerge="${AUTOMERGE}" | tee -a "${GITHUB_STEP_SUMMARY}"

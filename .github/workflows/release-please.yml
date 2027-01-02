@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# Releases the calling repository with release-please. On every push to
+# main it does two things. When the push merged the release pull request, it
+# tags that commit and makes the GitHub Release. Then it writes the next
+# release pull request, or brings the open one up to date: its title names
+# the next version, and its changes are the changelog and the version
+# itself. release-queue.yml merges that pull request, once a day.
+#
+# The calling repository holds `release-please-config.json` and
+# `.release-please-manifest.json`. The caller runs on `push` to main alone.
+#
+# It acts as the organisation's pisati-platform-renovate App, with the key
+# from the caller's `renovate` environment, which only main may deploy to.
+# An App's pull request starts the caller's checks; GITHUB_TOKEN's would
+# wait for a person, and its tag would be refused.
+#
+# The output `tag` is the release tag that points at this run's own commit,
+# or empty. It is not the tag the action says it made: when two merges land
+# close together, the run of the second commit can release the first. A
+# caller that publishes does so only when `tag` is not empty, and then
+# publishes its own commit.
+#
+# The calling job grants `contents: read`.
+name: release-please
+
+on:
+  workflow_call:
+    inputs:
+      notes-file:
+        description: >-
+          A file of the calling repository whose text is added under the
+          notes of each release. `{{version}}` in it becomes the version
+        type: string
+        default: ''
+    secrets:
+      RENOVATE_APP_PRIVATE_KEY:
+        description: The pisati-platform-renovate App's private key, the caller's `renovate` environment secret
+        required: true
+    outputs:
+      tag:
+        description: The release tag that points at this run's commit, such as v1.4.0, or empty
+        value: ${{ jobs.release-please.outputs.tag }}
+      version:
+        description: The same without its v, or empty
+        value: ${{ jobs.release-please.outputs.version }}
+
+permissions: {}
+
+env:
+  # The mise release jdx/mise-action installs. Renovate moves it.
+  # renovate: datasource=github-releases depName=jdx/mise
+  MISE_VERSION: 2026.12.23
+  # mise gives a failed tool download 3 retries, over about 5 seconds. 5
+  # retries wait up to about 35 seconds (200ms, 1s, 4s, then 15s each, with
+  # jitter), enough to outlast a short outage of the download host.
+  MISE_HTTP_RETRIES: "5"
+  # Go's default GOPROXY falls back to the origin only on a 404 or 410; the
+  # `|` also falls back on a timeout or any other proxy error. go.sum and
+  # GOSUMDB still check every module.
+  GOPROXY: https://proxy.golang.org|direct
+
+# Named, bash also gets pipefail, so a command that fails before a pipe
+# fails its step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release-please:
+    name: release-please
+    # One at a time, in order, and every one of them: without queue: max
+    # GitHub keeps one waiting run and cancels the others, and a cancelled
+    # run may be the one whose commit is the release.
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    # For the App's key, not a deployment, as in renovate.yml.
+    environment:
+      name: renovate
+      deployment: false
+    permissions:
+      contents: read # read notes-file
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    # The job holds the App token, so mise installs the Go ci's tool needs
+    # and nothing more.
+    env:
+      MISE_AUTO_INSTALL: "false"
+    steps:
+      # Narrowed to the calling repository and to what release-please does:
+      # it writes a branch and a tag (contents), which can hold a change to
+      # a workflow (workflows), a pull request, and labels (issues).
+      - id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      # It reads its two files from main through the API. release-type must
+      # stay unset here, or it ignores them.
+      - id: release
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ steps.token.outputs.token }}
+
+      # Fetched anonymously, as renovate.yml does: pisati-platform/ci is
+      # public.
+      - name: Fetch pisati-platform/ci at this workflow's commit
+        env:
+          CI_REPOSITORY: ${{ job.workflow_repository }}
+          CI_SHA: ${{ job.workflow_sha }}
+        run: |
+          git init -q .ci
+          git -C .ci fetch -q --depth 1 "https://github.com/${CI_REPOSITORY}" "${CI_SHA}"
+          git -C .ci checkout -q --detach FETCH_HEAD
+
+      - uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          working_directory: .ci
+          install_args: core:go
+          # What a release is made with comes from no cache
+          cache: "false"
+
+      - name: Build ci's tool
+        run: go -C .ci build -o "${GITHUB_WORKSPACE}/.ci/bin/" ./cmd/pisati-release-tag
+
+      - id: tag
+        name: Find the release tag of this commit
+        env:
+          # What the action made just now, if anything. git may take a
+          # moment to show it, and a tag not seen yet would read as none.
+          MADE: ${{ steps.release.outputs.tag_name }}
+        run: |
+          url="https://github.com/${GITHUB_REPOSITORY}"
+          if [ -n "${MADE}" ]; then
+            for try in 1 2 3 4 5; do
+              git ls-remote --exit-code --tags "${url}" "refs/tags/${MADE}" && break
+              [ "${try}" -lt 5 ] || { echo "the tag ${MADE} was made and is not there" >&2; exit 1; }
+              sleep 3
+            done
+          fi
+          tag=$(.ci/bin/pisati-release-tag -repo "${GITHUB_REPOSITORY}" -sha "${GITHUB_SHA}")
+          echo "the release tag of ${GITHUB_SHA}: ${tag:-none}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "version=${tag#v}" >> "${GITHUB_OUTPUT}"
+
+      # release-please has no setting for text that every release carries.
+      - name: Add the fixed text to the release's notes
+        if: steps.tag.outputs.tag != '' && inputs.notes-file != ''
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          NOTES_FILE: ${{ inputs.notes-file }}
+        run: |
+          text=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/${GH_REPO}/contents/${NOTES_FILE}?ref=${GITHUB_SHA}")
+          text=${text//'{{version}}'/${VERSION}}
+          notes=$(gh release view "${TAG}" --json body --jq .body)
+          if [[ "${notes}" == *"${text%%$'\n'*}"* ]]; then
+            echo "the notes of ${TAG} already hold the text"
+            exit 0
+          fi
+          printf '%s\n\n%s\n' "${notes}" "${text}" | gh release edit "${TAG}" --notes-file -

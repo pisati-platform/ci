@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# ci's daily release, through release-queue.yml from this same commit. Every
+# release opens a pull request in each repository that calls ci, so there
+# is at most one a day. It releases only while the repository variable
+# CI_AUTOMERGE is `enabled`, as self-renovate merges only then.
+name: self-release-queue
+
+on:
+  # After the day's self-ci, which tests main.
+  schedule:
+    - cron: '23 10 * * *'
+  # Releases at once what would wait for the daily run.
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  queue:
+    name: queue
+    # A job-level call, resolved from this commit, as self-release's is.
+    uses: ./.github/workflows/release-queue.yml # zizmor: ignore[self-repository] see self-release.yml
+    with:
+      automerge: ${{ vars.CI_AUTOMERGE == 'enabled' }}
+      release-workflow: self-release.yml
+    secrets:
+      RENOVATE_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+    # release-queue.yml works through the App's token.
+    permissions: {}
