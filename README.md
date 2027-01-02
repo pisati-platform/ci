@@ -742,8 +742,8 @@ A ci change reaches a caller through the pull request that moves its pin,
 where a minor release enters the caller's merge queue once its checks pass,
 and the queue merges it. A change breaks callers when one that has changed
 nothing would stop working with it, or fail those checks. Each of these
-does, and its commit carries the mark, above, that makes the next release
-major:
+does, and its pull request's title has a `!` before the colon, which makes
+the next release major:
 
 - **Reusable workflows:** an input, output or secret changed or taken
   away, or a new one required; a permission added to what the calling job
@@ -1564,6 +1564,40 @@ pull request:
       pull-requests: read
 ```
 
+### `pr-title.yml`
+
+Checks that a pull request's title is a
+[Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/), such
+as `fix(scan): read an empty report`, with
+[action-semantic-pull-request](https://github.com/amannn/action-semantic-pull-request).
+The area in brackets is optional. The type is one of `feat`, `fix`, `perf`,
+`revert`, `docs`, `test`, `refactor`, `build`, `ci` and `chore`.
+
+A merge is a squash, and the title becomes the first line of the commit on
+main, so the title is what has to be right.
+
+It takes no inputs and no secrets. Call it from a workflow of its own: a
+title can be edited after every check has passed, and then only this check
+has to run again. GitHub starts a workflow on an edit only when `edited` is
+in the list of types, so the list below is needed as it stands. On
+`merge_group` the job passes without a check, because a merge group has no
+title, and a required check must still report there:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize]
+  merge_group:
+
+permissions: {}
+
+jobs:
+  pr-title:
+    uses: pisati-platform/ci/.github/workflows/pr-title.yml@<commit> # vX.Y.Z
+    permissions:
+      pull-requests: read
+```
+
 ### `codeql.yml`
 
 [CodeQL](https://codeql.github.com) over the calling repository's source,
@@ -1619,7 +1653,15 @@ Renovate reads it from ci's main on each run, not from the release a
 repository pins, so a merged change to it takes effect everywhere with the
 next run. The next release lists it too, as it does any change a repository
 can see. Each rule in it carries a `description` that says why it is
-there. A repository's own `ignorePaths` replaces the preset's instead of
+there.
+
+Renovate writes its commits and titles as Conventional Commits. Every
+update is a `chore(deps)`, which makes no release. A repository names what
+it ships in its own `renovate.json`, in a `packageRules` entry that sets
+`"semanticCommitType": "fix"`. A group with one such update in it is a
+`fix(deps)` as a whole.
+
+A repository's own `ignorePaths` replaces the preset's instead of
 adding to it, so to keep one folder from updates, prefer a `packageRules`
 entry with `matchFileNames` and `enabled: false`.
 
