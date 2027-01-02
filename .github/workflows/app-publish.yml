@@ -1,41 +1,39 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
 
-# The publish job every pisati-platform app repository's build workflow calls from
-# its daily slot and its manual run on main, once app-check.yml and the
-# caller's required job have passed. It decides whether to publish, and
-# never moves :latest backwards. When it publishes, it reads the app's
-# version, from the Containerfile ARG version-arg names or from the output
-# of version-command run in the amd64 image app-check built, pushes the two
-# images app-check built and tested, and merges them into one index under
-# a staging tag. It attests that index and verifies the attestation as a user
-# would, and only then tags it with the app's version and latest, and with
-# the value of the Containerfile ARG extra-tag-arg names, or the output of
-# extra-tag-command, when the caller sets one, so that none of those tags
-# ever names an index whose attestation has not verified. Last, it checks
-# that each of them is that index to an anonymous client, as users pull it,
-# or, in a rehearsal, to the job's login.
+# The publish job every pisati-platform app repository's release workflow
+# calls, once app-check.yml and the caller's required job have passed. It
+# decides whether to publish, and never moves the published tag, which the
+# input published-tag names, backwards. When it publishes, it reads the
+# app's version, from the Containerfile ARG version-arg names or from the
+# output of version-command run in the amd64 image app-check built, pushes
+# the two images app-check built and tested, and merges them into one index
+# under a staging tag. It attests that index and verifies the attestation as
+# a user would, and only then tags it with the app's version and the
+# published tag, and with the value of the Containerfile ARG extra-tag-arg
+# names, or the output of extra-tag-command, when the caller sets one, so
+# that none of those tags ever names an index whose attestation has not
+# verified. Last, it checks that each of them is that index to an anonymous
+# client, as users pull it.
+#
+# A push publishes a release: the job fails unless the tag v<version>
+# points at the commit the run built. release-please.yml makes that tag, and
+# its output says whether the run's commit has one.
 #
 # The attestation is signed by this workflow, for the caller's repository
 # and ref, so it verifies with
 #
-#   gh attestation verify oci://<image>:latest --repo <caller> \
+#   gh attestation verify oci://<image>:<version> --repo <caller> \
 #     --signer-workflow pisati-platform/ci/.github/workflows/app-publish.yml \
 #     --source-ref refs/heads/main
 #
-# With rehearse set, it decides against the image as any publish does, then
-# publishes into a registry it starts inside the job instead, attesting for
-# real, so that pisati-platform/rehearsal, which has no package, runs all
-# of it while nothing reaches ghcr.io. A rehearsal in any other repository
-# fails.
-#
 # The caller's job grants contents: read, packages: write, id-token: write
-# and attestations: write, and runs only on schedule or workflow_dispatch
-# from main. This workflow fails on any other event or ref, so a merge never
-# publishes. Of the caller's mise.toml it installs only Go, declared there
-# as "core:go" (mise reads the short "go" the same way), and hands none of
-# its [env] to the steps' own shells: Go runs through mise exec, which
-# gives it the caller's toolchain and [env] for that one command.
+# and attestations: write, and runs only on a push to main, schedule or
+# workflow_dispatch from main. This workflow fails on any other event or
+# ref. Of the caller's mise.toml it installs only Go, declared there as
+# "core:go" (mise reads the short "go" the same way), and hands none of its
+# [env] to the steps' own shells: Go runs through mise exec, which gives it
+# the caller's toolchain and [env] for that one command.
 name: app-publish
 
 on:
@@ -56,12 +54,12 @@ on:
         required: false
         default: ''
       extra-tag-arg:
-        description: A Containerfile ARG whose value tags the image too, beside the version and latest, such as the build's own version. Read and checked as version-arg's is, and refused when its value is the version or latest. Set this or extra-tag-command, not both. Empty, the default, tags nothing more
+        description: A Containerfile ARG whose value tags the image too, beside the version and published-tag, such as the build's own version. Read and checked as version-arg's is, and refused when its value is the version, published-tag or latest. Set this or extra-tag-command, not both. Empty, the default, tags nothing more
         type: string
         required: false
         default: ''
       extra-tag-command:
-        description: A JSON array of strings, a command and its arguments, whose one line of output tags the image too, beside the version and latest, for a value only the image can tell. Run and checked as version-command is, and refused when its output is the version or latest. Set this or extra-tag-arg, not both. Empty, the default, tags nothing more
+        description: A JSON array of strings, a command and its arguments, whose one line of output tags the image too, beside the version and published-tag, for a value only the image can tell. Run and checked as version-command is, and refused when its output is the version, published-tag or latest. Set this or extra-tag-arg, not both. Empty, the default, tags nothing more
         type: string
         required: false
         default: ''
@@ -69,11 +67,11 @@ on:
         description: The index's description annotation, which GHCR shows on the package page
         type: string
         required: true
-      rehearse:
-        description: Decide against image as ever, then publish into a registry started inside the job rather than to image. For pisati-platform/rehearsal alone, which has no package; anywhere else the job fails, and an app made from it sets image and removes this
-        type: boolean
+      published-tag:
+        description: The moving tag this job sets with every publish, and reads to know what is published. A release candidate must not use latest
+        type: string
         required: false
-        default: false
+        default: latest
 
 permissions: {}
 
@@ -100,8 +98,8 @@ defaults:
 jobs:
   publish:
     name: publish
-    # The slot and the button each read :latest and then replace it. One at a
-    # time, or each could decide against an image the other is replacing.
+    # Each run reads the published tag and then replaces it. One at a time,
+    # or each could decide against an image the other is replacing.
     # Queued rather than the default single pending slot, so a second
     # publish waiting never cancels the first. The group is the calling
     # repository's, and the calling job needs none of its own.
@@ -123,37 +121,21 @@ jobs:
       MISE_AUTO_INSTALL: "false"
     steps:
       # The calling job's own condition says the same. This holds even when
-      # that one is wrong: pisati-publish-decision accepts a push, for
-      # repositories that publish on merge, and app repositories do not.
-      - name: Refuse anything but the daily slot or a manual run on main
+      # that one is wrong.
+      - name: Refuse anything but a push, the daily slot or a manual run on main
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
         run: |
           case "${EVENT}" in
-            schedule | workflow_dispatch) ;;
+            push | schedule | workflow_dispatch) ;;
             *)
-              echo "only the daily slot and a manual run publish, not a ${EVENT} run" >&2
+              echo "only a push, the daily slot and a manual run publish, not a ${EVENT} run" >&2
               exit 1
               ;;
           esac
           if [ "${REF}" != refs/heads/main ]; then
             echo "only main publishes, not ${REF}" >&2
-            exit 1
-          fi
-
-      # The rehearsal repository's image publishes only in a rehearsal,
-      # inside the job. A caller copied from it that drops rehearse but keeps
-      # that image would make a package of that name, so it stops here,
-      # before any login or push.
-      - name: Refuse the rehearsal's image outside a rehearsal
-        id: rehearsal-image
-        env:
-          IMAGE: ${{ inputs.image }}
-          REHEARSE: ${{ inputs.rehearse }}
-        run: |
-          if [ "${IMAGE}" = ghcr.io/pisati-platform/rehearsal ] && [ "${REHEARSE}" != true ]; then
-            echo "image is ghcr.io/pisati-platform/rehearsal, the rehearsal repository's, which publishes only in a rehearsal: set image to your app's own name" >&2
             exit 1
           fi
 
@@ -179,24 +161,6 @@ jobs:
             echo "extra-tag-arg and extra-tag-command are both set: set one of them, which gives the extra tag, or neither" >&2
             exit 1
           fi
-
-      # A rehearsal is pisati-platform/rehearsal's alone, a repository made
-      # to prove this workflow and then deleted. Anywhere else it fails here,
-      # before any login or push, so that no app's publish can look real and
-      # reach nobody. GITHUB_REPOSITORY is the calling repository's.
-      - name: Refuse a rehearsal in any other repository
-        id: rehearse
-        if: inputs.rehearse
-        run: |
-          if [ "${GITHUB_REPOSITORY}" != pisati-platform/rehearsal ]; then
-            line="only pisati-platform/rehearsal rehearses, not ${GITHUB_REPOSITORY}: to publish, set image to this app's own and remove rehearse from the job that calls app-publish.yml"
-            echo "::error::${line}"
-            echo "${line}" >> "${GITHUB_STEP_SUMMARY}"
-            exit 1
-          fi
-          line="rehearsal: nothing was published to ghcr.io"
-          echo "::warning::${line}"
-          echo "${line}" >> "${GITHUB_STEP_SUMMARY}"
 
       # Full history, so the decision below can tell a newer commit from an
       # older one
@@ -252,7 +216,7 @@ jobs:
           driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       # Publish, skip or fail. The slot skips when main has not moved since
-      # the published image, and :latest never moves backwards: a run that
+      # the published image, and the published tag never moves backwards: a run that
       # built an older commit would take back whatever the newer image fixed.
       # GH_TOKEN tells a private package from an absent one.
       - name: Decide whether to publish
@@ -260,45 +224,15 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           IMAGE: ${{ inputs.image }}
+          PUBLISHED_TAG: ${{ inputs.published-tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           # actions/checkout points origin/main at the commit this run built,
           # not at main's tip, so a newer published commit would read as one
           # that is not on main. The repository is public; no credentials.
           git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
-          published=$(.ci/bin/pisati-published-revision "${IMAGE}:latest")
+          published=$(.ci/bin/pisati-published-revision "${IMAGE}:${PUBLISHED_TAG}")
           .ci/bin/pisati-publish-decision -event "${EVENT}" -built "${GITHUB_SHA}" -published "${published}"
-
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: steps.decide.outputs.publish == 'true' && !inputs.rehearse
-        with:
-          registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ github.token }}
-
-      # A rehearsal publishes here instead, on the runner's loopback. The
-      # registry asks for a throwaway login, which Docker is given:
-      # actions/attest reads it from Docker's configuration, and pushes only
-      # to a registry whose first answer to its probe is a 200 or a Basic or
-      # Bearer challenge, where one that asks no login says 202. buildx and
-      # actions/attest speak plain HTTP to localhost of their own accord;
-      # skopeo is told to. Docker's proxy can take the connection before
-      # the registry listens, and reset it, so the wait retries every error.
-      - name: Start the rehearsal's registry
-        if: steps.decide.outputs.publish == 'true' && inputs.rehearse
-        run: |
-          # The password is rehearsal, hashed with bcrypt, which is all the
-          # registry reads
-          cat > "${RUNNER_TEMP}/rehearsal.htpasswd" <<'EOF'
-          rehearsal:$2y$05$EjEe94vjHWGY2fBH.Ugl6OucgCONUqj7tMeTnrww.QLljzQK06KEW
-          EOF
-          # renovate: registry
-          docker run -d -p 127.0.0.1:5000:5000 -v "${RUNNER_TEMP}/rehearsal.htpasswd:/auth/htpasswd:ro" -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=rehearsal -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd registry:3.1.5@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
-          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors -u rehearsal:rehearsal -o /dev/null http://127.0.0.1:5000/v2/
-          mkdir -p "${HOME}/.config/containers/registries.conf.d"
-          printf '[[registry]]\nlocation = "localhost:5000"\ninsecure = true\n' \
-            > "${HOME}/.config/containers/registries.conf.d/rehearsal.conf"
-          echo rehearsal | docker login --username rehearsal --password-stdin localhost:5000
 
       # Each artifact lands in its own directory under this path
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -361,8 +295,9 @@ jobs:
       # version-command's output, read above. The extra tag, when there is
       # one, is extra-tag-command's output, read above too, or
       # extra-tag-arg's value, read and checked as version-arg's is. One that
-      # is the version or latest would tag nothing new and hide the caller's
-      # mistake, so it fails, before any push.
+      # is the version or the published tag would tag nothing new and hide the
+      # caller's mistake, so it fails, before any push. People take latest for
+      # the newest stable version, so a pre-release never gets it.
       - name: Read the version
         if: steps.decide.outputs.publish == 'true'
         id: version
@@ -371,6 +306,7 @@ jobs:
           COMMAND_VERSION: ${{ steps.image-version.outputs.version }}
           EXTRA_TAG_ARG: ${{ inputs.extra-tag-arg }}
           COMMAND_EXTRA: ${{ steps.image-version.outputs.extra }}
+          PUBLISHED_TAG: ${{ inputs.published-tag }}
         run: |
           v=${COMMAND_VERSION} from="version-command's output"
           if [ -n "${VERSION_ARG}" ]; then
@@ -378,11 +314,15 @@ jobs:
             v=$(sed -n "s/^ARG ${VERSION_ARG}=//p" Containerfile)
             from="ARG ${VERSION_ARG} in the Containerfile"
           fi
-          if [ "${v}" = latest ]; then
-            echo "${from} gives latest, which cannot tag a version" >&2
+          if [ "${v}" = latest ] || [ "${v}" = "${PUBLISHED_TAG}" ]; then
+            echo "${from} gives ${v}, which cannot tag a version" >&2
             exit 1
           elif [[ ! "${v}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
             echo "${from} gives no value that can tag an image" >&2
+            exit 1
+          fi
+          if [[ "${v}" == *-* && "${PUBLISHED_TAG}" == latest ]]; then
+            echo "${v} is a pre-release, which latest must not name: set published-tag to another tag" >&2
             exit 1
           fi
           echo "version=${v}" >> "${GITHUB_OUTPUT}"
@@ -399,31 +339,38 @@ jobs:
               exit 1
             fi
           fi
-          if [ "${e}" = "${v}" ] || [ "${e}" = latest ]; then
-            echo "${from} gives ${e}, which the index is tagged with anyway: have it give another value, or set no input for an extra tag" >&2
+          if [ "${e}" = "${v}" ] || [ "${e}" = "${PUBLISHED_TAG}" ] || [ "${e}" = latest ]; then
+            echo "${from} gives ${e}, which is the version, the published tag or latest: have it give another value, or set no input for an extra tag" >&2
             exit 1
           fi
           if [ -n "${e}" ]; then
             echo "extra=${e}" >> "${GITHUB_OUTPUT}"
           fi
-      # Where every step below writes: the caller's image, or in a
-      # rehearsal the same path in the registry started above
-      - name: Choose where to publish
-        if: steps.decide.outputs.publish == 'true'
-        id: target
+
+      # A push publishes a release and nothing else, so the version in the
+      # image must be the one this commit is tagged as. Asked before the
+      # login, while nothing can be written yet.
+      - name: Refuse a push that is not this version's release
+        if: steps.decide.outputs.publish == 'true' && github.event_name == 'push'
         env:
-          IMAGE: ${{ inputs.image }}
-          REHEARSE: ${{ inputs.rehearse }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if [ "${REHEARSE}" = true ]; then
-            echo "image=localhost:5000/${IMAGE#*/}" >> "${GITHUB_OUTPUT}"
-          else
-            echo "image=${IMAGE}" >> "${GITHUB_OUTPUT}"
+          if ! .ci/bin/pisati-release-tag -repo "${GITHUB_REPOSITORY}" -sha "${GITHUB_SHA}" -want "v${VERSION}"; then
+            echo "no release tag v${VERSION} points at this commit, so nothing is published" >&2
+            exit 1
           fi
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.decide.outputs.publish == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ github.token }}
+
       - name: Push each tested architecture
         if: steps.decide.outputs.publish == 'true'
         env:
-          IMAGE: ${{ steps.target.outputs.image }}
+          IMAGE: ${{ inputs.image }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           for arch in amd64 arm64; do
@@ -441,7 +388,7 @@ jobs:
         if: steps.decide.outputs.publish == 'true'
         id: merge
         env:
-          IMAGE: ${{ steps.target.outputs.image }}
+          IMAGE: ${{ inputs.image }}
           VERSION: ${{ steps.version.outputs.version }}
           DESCRIPTION: ${{ inputs.description }}
         run: |
@@ -466,7 +413,7 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         if: steps.decide.outputs.publish == 'true'
         with:
-          subject-name: ${{ steps.target.outputs.image }}
+          subject-name: ${{ inputs.image }}
           subject-digest: ${{ steps.merge.outputs.digest }}
           push-to-registry: true
           create-storage-record: false
@@ -480,7 +427,7 @@ jobs:
       - name: Verify the index's attestation
         if: steps.decide.outputs.publish == 'true'
         env:
-          IMAGE: ${{ steps.target.outputs.image }}
+          IMAGE: ${{ inputs.image }}
           DIGEST: ${{ steps.merge.outputs.digest }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -513,18 +460,19 @@ jobs:
       # dry run prints the bytes it would push and a newline, so the tags
       # move only once those are known to be the index attested. moving says
       # the tags may have moved from then on.
-      - name: Tag the attested index with the version and latest
+      - name: Tag the attested index with the version and the published tag
         if: steps.decide.outputs.publish == 'true'
         id: promote
         env:
-          IMAGE: ${{ steps.target.outputs.image }}
+          IMAGE: ${{ inputs.image }}
           VERSION: ${{ steps.version.outputs.version }}
+          PUBLISHED_TAG: ${{ inputs.published-tag }}
           EXTRA: ${{ steps.version.outputs.extra }}
           DIGEST: ${{ steps.merge.outputs.digest }}
         run: |
           args=(
             -t "${IMAGE}:${VERSION}"
-            -t "${IMAGE}:latest"
+            -t "${IMAGE}:${PUBLISHED_TAG}"
           )
           if [ -n "${EXTRA}" ]; then
             args+=(-t "${IMAGE}:${EXTRA}")
@@ -543,55 +491,40 @@ jobs:
       # What users pull, as they pull it: anonymously, each tag the
       # promotion moved, the extra one too when there is one. A private
       # package, or a tag that is not the index attested, fails the run here
-      # rather than when someone first pulls. A rehearsal's registry is the
-      # job's own and takes no anonymous pulls, so a rehearsal reads with the
-      # job's login.
+      # rather than when someone first pulls.
       - name: Check both tags are the attested index as users pull them
         if: steps.decide.outputs.publish == 'true'
         env:
-          IMAGE: ${{ steps.target.outputs.image }}
+          IMAGE: ${{ inputs.image }}
           VERSION: ${{ steps.version.outputs.version }}
+          PUBLISHED_TAG: ${{ inputs.published-tag }}
           EXTRA: ${{ steps.version.outputs.extra }}
           DIGEST: ${{ steps.merge.outputs.digest }}
-          ANONYMOUS: ${{ !inputs.rehearse }}
         run: |
-          creds=(--no-creds)
-          who="an anonymous client"
-          if [ "${ANONYMOUS}" = false ]; then
-            creds=()
-            who="the job's login"
-          fi
-          tags=("${VERSION}" latest)
+          tags=("${VERSION}" "${PUBLISHED_TAG}")
           if [ -n "${EXTRA}" ]; then
             tags+=("${EXTRA}")
           fi
           for tag in "${tags[@]}"; do
-            if ! pulled=$(skopeo inspect --raw "${creds[@]}" "docker://${IMAGE}:${tag}" | shasum -a 256) ||
+            if ! pulled=$(skopeo inspect --raw --no-creds "docker://${IMAGE}:${tag}" | shasum -a 256) ||
               [ "sha256:${pulled%% *}" != "${DIGEST}" ]; then
-              echo "${IMAGE}:${tag} is not ${DIGEST} to ${who}" >&2
+              echo "${IMAGE}:${tag} is not ${DIGEST} to an anonymous client" >&2
               exit 1
             fi
-            echo "${IMAGE}:${tag} is ${DIGEST} to ${who}"
+            echo "${IMAGE}:${tag} is ${DIGEST} to an anonymous client"
           done
 
       # A failure before the promotion begins to move the tags, its dry run
       # included, leaves them where they were. A re-run of the failed job
       # downloads this run's images again, which app-check keeps for a day,
-      # and the decision reads :latest again, so it publishes unless a newer
-      # image has taken :latest since. A rehearsal's tags are the registry's
-      # inside the job, which goes with it, and no public tag ever moves.
+      # and the decision reads the published tag again, so it publishes unless
+      # a newer image has taken that tag since.
       - name: Say that the tags did not move
         if: failure() && steps.decide.outputs.publish == 'true' && steps.promote.outputs.moving != 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          REHEARSE: ${{ inputs.rehearse }}
+          PUBLISHED_TAG: ${{ inputs.published-tag }}
         run: |
-          if [ "${REHEARSE}" = true ]; then
-            echo "::error::the rehearsal registry's tags :${VERSION:-<version>} and :latest did not move, and a rehearsal publishes nothing outside its job." \
-              "Re-running the failed job rehearses again for a day after this run built its images, while their artifacts last;" \
-              "after that, the next daily slot or a manual run rehearses."
-          else
-            echo "::error::the public tags :${VERSION:-<version>} and :latest did not move." \
-              "Re-running the failed job publishes for a day after this run built its images, while their artifacts last," \
-              "unless a newer image has been published since; after that, the next daily slot or a manual run publishes."
-          fi
+          echo "::error::the public tags :${VERSION:-<version>} and :${PUBLISHED_TAG} did not move." \
+            "Re-running the failed job publishes for a day after this run built its images, while their artifacts last," \
+            "unless a newer image has been published since; after that, re-running all jobs of this run builds and publishes it again."
