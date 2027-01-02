@@ -77,7 +77,9 @@ func (g *REST) RenovatePRs(ctx context.Context) ([]PR, error) {
 		if ByOtherBot(r.Head.Ref, r.User.Login) {
 			errs = append(errs, fmt.Errorf("#%d is from Renovate's branch %s, by %s, not by %s", r.Number, r.Head.Ref, r.User.Login, Bot))
 		}
-		if r.User.Login != Bot {
+		// The App makes the release pull request too, from another branch,
+		// and Renovate rebuilds only its own.
+		if r.User.Login != Bot || !strings.HasPrefix(r.Head.Ref, branchPrefix) {
 			continue
 		}
 		pr := PR{Number: r.Number, Title: r.Title, Body: r.Body}

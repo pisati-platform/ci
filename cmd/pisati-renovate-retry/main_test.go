@@ -281,6 +281,8 @@ func newFake() *fakeGitHub {
 			{number: 54, author: bot, body: unticked, sha: sha(54), pushed: at(2), required: "failure", headAuthor: "someone"},
 			// Renovate's own commit, amended by a person.
 			{number: 55, author: bot, body: unticked, sha: sha(55), pushed: at(2), required: "failure", headCommitter: "someone"},
+			// release-please's pull request, made by the same App.
+			{number: 56, author: bot, branch: "release-please--branches--main", body: unticked, sha: sha(56), pushed: at(2), required: "failure"},
 			// Its 3 retries are older than 7 days.
 			{
 				number: 53, author: bot, body: unticked, sha: sha(53), pushed: at(2), required: "failure",
@@ -320,7 +322,7 @@ func TestScheduled(t *testing.T) {
 	wantEdits := map[int][]string{10: {"intro\n" + ticked}, 12: {ticked}, 22: {ticked}, 41: {ticked}, 50: {ticked}, 52: {ticked}, 53: {ticked}}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, n := range []int{10, 12, 13, 20, 21, 22, 23, 30, 40, 41, 50, 51, 52, 53, 54, 55} {
+	for _, n := range []int{10, 12, 13, 20, 21, 22, 23, 30, 40, 41, 50, 51, 52, 53, 54, 55, 56} {
 		if !slices.Equal(f.posts[n], wantPosts[n]) {
 			t.Errorf("#%d: comments posted %q, want %q", n, f.posts[n], wantPosts[n])
 		}
