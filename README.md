@@ -656,68 +656,44 @@ the registry. `renovate.yml`, on a scheduled run, runs
 
 ## Releases
 
-ci's main is released at most once a day, when something a caller uses has
-changed since the last release. A release opens a pull request in every
-repository that calls ci, so a merge makes none by itself. `self-ci.yml`
-runs on pull requests, in the merge queue (`merge_group`), on main once a
-day, and by hand. On the last two, once `required` has passed on main, its
-`release` job runs `pisati-release`, which tags the commit the run tested
-with the next version and publishes it as a GitHub Release, immutable once
-published, then reads the tag back from origin and fails unless it is at
-that commit. Its notes list the subject of every commit since the last
-release, leaving out merge commits. Main may have moved on by then; the
-commit is released all the same, and the next release counts from it. Only
-origin's release tags count: a tag in a clone alone releases nothing and
-moves no version.
+ci is released by [release-please](https://github.com/googleapis/release-please),
+at most once a day, when something a caller notices has changed since the
+last release.
 
-For an urgent fix, start `self-ci` by hand on main, and it releases as soon
-as `required` passes:
+- **The release pull request.** On every merge, `self-release.yml` brings
+  one pull request up to date, named `chore(main): release X.Y.Z`. It
+  changes `CHANGELOG.md` and `.release-please-manifest.json`, which holds
+  the version. Its text is the notes of the next release.
+- **The release.** Once a day `self-release-queue.yml` puts that pull
+  request in the merge queue, if its checks are green. When it has merged,
+  `self-release.yml` tags the commit and publishes a GitHub Release, which
+  cannot be changed once it is published.
+
+No merge makes a release by itself, since a release opens a pull request in
+every repository that calls ci. For an urgent fix, start the daily job by
+hand:
 
 ```sh
-gh workflow run self-ci.yml --repo pisati-platform/ci --ref main
+gh workflow run self-release-queue.yml --repo pisati-platform/ci --ref main
 ```
 
-A release that failed, or that a failed test held back, is made by the next
-day's run. When there is nothing to release, the job says so and succeeds.
+Its log says in one line what it did, or what it waits for. Never make,
+move or delete a tag by hand.
 
-A change to ci's own files alone is not released: its own workflows,
-README.md, CLAUDE.md and CODEOWNERS, its justfile, the configuration of its
-own Renovate, the licence texts, and its tests, test data and test
-fixtures. The release job then prints `nothing a caller uses changed since
-vX.Y.Z: no release` and succeeds, and the next release lists those commits
-with its own. `pisati-release` reads what changed with `git diff` from the
-last release's tag to the commit it releases, so it judges every commit
-since that release together, and a rename counts as both its paths. They
-are released whatever they changed when any of them marks a breaking
-change, and when together they change no file at all. `selfOnly` in
-`internal/release` lists ci's own files: add one there only when no caller
-can use it, since a wrong entry holds a change back from every caller.
+The title of each pull request decides the next version, since it becomes
+the first line of the commit on main:
 
-- The version is the last release's with its minor number raised:
-  v1.4.0 follows v1.3.0. The first release is v1.0.0.
-- A commit that marks a breaking change makes the next release major
-  instead: v2.0.0 follows v1.3.0, and the notes open with what each mark
-  says, each text once. A commit marks one with a
-  `Breaking-change: <what broke>` trailer, even an empty one, or with any
-  line of its message that starts, after optional blanks and an optional
-  `*` or `-` bullet followed by blanks, with `Breaking-change`, in any
-  case, then optional blanks and `:`. So such a line anywhere in a squash
-  merge's body counts, and so does one on a merge commit. The words
-  mid-sentence do not, nor does a bullet with no blank after it, as in
-  `*Breaking-change:`: GitHub writes a squash body's bullets `* `. A
-  trailer folded over several lines gives the notes all of them.
-- [What breaks a caller](#what-breaks-a-caller) says which changes those
+- `fix`, `perf` and `revert` raise the last number: v1.4.1 follows v1.4.0.
+- `feat` raises the second: v1.5.0 follows v1.4.1.
+- A `!` before the colon, as in `feat(lint)!: …`, marks a change that
+  breaks callers and raises the first: v2.0.0 follows v1.5.0. A
+  `BREAKING CHANGE: <what breaks>` line at the end of the commit's body
+  says what breaks, and the notes show it.
+  [What breaks a caller](#what-breaks-a-caller) says which changes those
   are.
-
-Every pull request previews the release its merge would be part of:
-`self-ci.yml`'s `release-preview` job, which `required` needs, dry-runs
-`pisati-release` on GitHub's test merge of the pull request into main and
-writes the version, minor or major, and its notes to the run's summary, or,
-for a pull request that changes only ci's own files, that merging it
-releases nothing. Re-running an old preview fails once a later release is
-out: it runs on the test merge GitHub made at the time, whose next version
-is taken now. A push to the pull request, or a rebase, makes a new test
-merge.
+- `docs`, `test`, `refactor`, `build`, `ci` and `chore` make no release.
+  The next release has them, but its notes do not list them. So a change
+  that a caller notices must not have one of these types.
 
 A repository pins ci at a release, the release's commit with its tag as the
 comment, and zizmor and pinact check that pair as they do any other
@@ -728,19 +704,22 @@ uses: pisati-platform/ci/.github/workflows/lint.yml@<commit> # vX.Y.Z
 ```
 
 Renovate moves every ci ref in a repository together, commit and comment,
-in one pull request. A minor release goes into that repository's merge
-queue once its checks pass, and the queue merges it; a major one waits for
+in one pull request. A minor or a patch release goes into that repository's
+merge queue once its checks pass, and the queue merges it; a major one waits for
 approval on the Dependency Dashboard.
 
-The job acts as the organisation's `pisati-platform-renovate` GitHub App,
-whose key is in ci's `renovate` environment, which only main can deploy to,
-so the job runs from main alone.
+Both workflows act as the organisation's `pisati-platform-renovate` GitHub
+App, whose key is in ci's `renovate` environment, which only main can deploy
+to, so they run from main alone. They call
+[`release-please.yml`](#release-pleaseyml) and
+[`release-queue.yml`](#release-queueyml), which every repository here
+releases with.
 
 ### What breaks a caller
 
 A ci change reaches a caller through the pull request that moves its pin,
-where a minor release enters the caller's merge queue once its checks pass,
-and the queue merges it. A change breaks callers when one that has changed
+where a minor or a patch release enters the caller's merge queue once its
+checks pass, and the queue merges it. A change breaks callers when one that has changed
 nothing would stop working with it, or fail those checks. Each of these
 does, and its pull request's title has a `!` before the colon, which makes
 the next release major:
@@ -1390,6 +1369,9 @@ The daily stall check: fails, so GitHub emails someone, when updates have
 stopped flowing without anything failing loudly. One job per check, run
 by `pisati-stall`.
 
+The App that runs Renovate also makes the release pull request, so `open`
+and `stuck` name that one as well when it stays open or red for too long.
+
 | Input | Type | Default | What |
 |---|---|---|---|
 | `checks` | string | `'["open","stuck","renovate","slots","lookups","flaky"]'` | The checks to run, as a JSON array |
@@ -1598,6 +1580,86 @@ jobs:
       pull-requests: read
 ```
 
+### `release-please.yml`
+
+Releases the calling repository with release-please, as
+[Releases](#releases) describes for ci itself. It keeps the release pull
+request up to date, and makes the tag and the GitHub Release when that pull
+request has merged.
+
+| Input | Type | What |
+|---|---|---|
+| `notes-file` | string, default `''` | A file of the calling repository whose text is added under the notes of each release. `{{version}}` in it becomes the version |
+
+| Output | What |
+|---|---|
+| `tag` | The release tag that points at this run's commit, such as `v1.4.0`, or empty |
+| `version` | The same without its `v`, or empty |
+
+`tag` can be empty in a run that made a release: when two merges land close
+together, the run of the second commit can release the first. So a job that
+publishes runs only when `tag` is not empty, and publishes the commit of its
+own run.
+
+The repository needs `release-please-config.json` and
+`.release-please-manifest.json`, which
+[release-please's manual](https://github.com/googleapis/release-please/blob/main/docs/manifest-releaser.md)
+describes, an entry in pisati-platform/infra with `tag_creator_app_ids`, and
+the `renovate` environment that infra makes. It takes the App's key as a
+secret, by name:
+
+```yaml
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  release-please:
+    uses: pisati-platform/ci/.github/workflows/release-please.yml@<commit> # vX.Y.Z
+    secrets:
+      RENOVATE_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+    permissions:
+      contents: read
+```
+
+### `release-queue.yml`
+
+Once a day, puts the release pull request in the merge queue, so that the
+repository is released with no person. It queues the pull request only when
+its checks are green, when release-please has finished for main's newest
+commit, and when nothing else is in the queue. Otherwise it says what it
+waits for, and the next day's run tries again. It fails when a person must
+look: two release pull requests are open, another author made one, or the
+release workflow failed.
+
+GitHub accepts no push to a pull request that is in the queue, so the notes
+of a queued release pull request cannot change.
+
+| Input | Type | What |
+|---|---|---|
+| `automerge` | boolean, required | True only while the repository's automerge variable is `enabled` |
+| `release-workflow` | string, default `release.yml` | The file name of the workflow that calls `release-please.yml` |
+
+```yaml
+on:
+  schedule:
+    - cron: '23 10 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  queue:
+    uses: pisati-platform/ci/.github/workflows/release-queue.yml@<commit> # vX.Y.Z
+    with:
+      automerge: ${{ vars.APP_AUTOMERGE == 'enabled' }}
+    secrets:
+      RENOVATE_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+    permissions: {}
+```
+
 ### `codeql.yml`
 
 [CodeQL](https://codeql.github.com) over the calling repository's source,
@@ -1778,7 +1840,8 @@ the token was found.
 | `pisati-renovate-retry` | On a scheduled run (`GITHUB_EVENT_NAME=schedule`), for each open pull request by `pisati-platform-renovate[bot]` in `GH_REPO` whose head commit failed, by Renovate's "Artifact update problem" comment made or edited at or after the commit, or the comment beside a failed `renovate/artifacts` status; or, with no check run unfinished, by a check run, the newest of its name, or its `merge-queue` status; no person having made or changed that commit; and with fewer than 3 of its own comments made in the last 7 days (hidden marker `<!-- pisati-renovate-retry -->`), counting only comments by `pisati-platform-renovate[bot]`: comments what failed and the attempt, then ticks the rebase checkbox; with `GH_TOKEN`, and `GITHUB_API_URL` if set. A server error or no answer is asked again after 10 s and 30 s. Any other event does nothing | Done, or nothing to do | GitHub failed a request 3 times, or refused one; or another bot has an open pull request from a `renovate/` branch, so the App has another name than the one looked for (2: a wrong command line, or the environment unset) |
 | `pisati-seccomp-default [-C DIR] [-check]` | Writes ci's copy of Docker's default seccomp profile, `contract/seccomp/docker-default.json`, from the moby/profiles commit `contract.DockerDefaultSeccompCommit` pins, byte for byte, and its sha256 into `contract.DockerDefaultSeccompSHA256`; Renovate runs it when it moves the pin | Written, or with `-check` the copy and the sum already the pinned file's | Not fetched; the copy or the sum not written or read, or the sum not in `contract/seccomp.go` once; or with `-check` the copy or the sum not the pinned file's |
 | `pisati-ci-checkout [-C DIR]` | Checks ci out into `.ci` at the one commit the workflows pin, for Renovate's postUpgradeTasks, where just is not installed. It imports nothing from ci, so it builds before `.ci` exists, and is the one command that is not a thin `main` over `internal/`: a repository that runs it keeps a byte-for-byte copy, which `ci-checkout-copy` checks | `.ci` at the pinned commit | The workflows do not pin one full commit SHA; `.ci` not a directory, not a git repository of its own, or holding changes of its own; git failed or did not finish in 5 minutes; or `.ci` not at the pinned commit after the checkout |
-| `pisati-release -sha SHA [-dry-run]` | Releases a commit on main as the next vX.Y.Z, unless nothing a caller uses changed since the last release | Released, already released, nothing a caller uses changed, held by a later release, or the dry run printed | Refused: not a commit, not on origin's main with something to release, a release tag the clone lacks, or the version's tag taken; the release made on a tag at another commit; or git or gh failed |
+| `pisati-release-tag -repo OWNER/NAME -sha SHA [-want TAG]` | Prints the release tag that points at a commit of a public repository, such as `v1.4.0` or `v1.0.0-rc.1` | Printed, or nothing when the commit is no release | `TAG` is not the commit's release tag; two release tags point at it; or git could not read the tags |
+| `pisati-release-queue -repo OWNER/NAME -workflow FILE -author LOGIN -automerge=BOOL [-dry-run]` | Puts the open release pull request, labelled `autorelease: pending`, in the merge queue when it is ready; with `GH_TOKEN`, a GitHub App's | One line says what was done: `enqueue: …`, `wait: …` or `nothing: …` | Two release pull requests are open; one is not by `LOGIN`; the workflow `FILE` failed for main's newest commit; or GitHub did not answer, or refused |
 
 ## Shared configuration
 
@@ -1891,11 +1954,7 @@ it fails the tests with a diff until the file is rewritten on purpose:
 go test ./internal/workflows -run TestPublishShellPinned -update
 ```
 
-To see what the next release would be, from a clone with origin's tags:
-
-```sh
-just ci-tools && bin/pisati-release -sha "$(git rev-parse HEAD)" -dry-run
-```
+The open release pull request shows what the next release would be.
 
 ## Licence
 

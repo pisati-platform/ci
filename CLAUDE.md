@@ -5,7 +5,7 @@
 
 The reusable workflows, Go tools, acceptance harness, lint configuration
 and Renovate presets every pisati-platform repository shares. main is
-released at most once a day, when something callers use has changed;
+released at most once a day, when something callers notice has changed;
 callers pin a release and check out its commit into `.ci/`; `README.md`
 says how. A change here reaches a
 caller only through the pull request that moves its pin, so anything a
@@ -81,20 +81,17 @@ waits for an approval.
 
 ## Releases
 
-`self-ci.yml` runs daily on main, and once `required` passes there its
-`release` job (`cmd/pisati-release`) releases what has changed since the
-last release: the next vX.Y.Z tag at the commit it tested, as an immutable
-GitHub Release. No merge releases anything by itself, since every release
-opens a pull request in every caller. For an urgent fix, run `self-ci` by
-hand on main. A change to ci's own files alone (its own workflows and docs,
-its justfile, the configuration of its own Renovate, the licence texts, and
-its tests, test data and test fixtures) is not released, and the next
-release includes it; a commit that marks a breaking change is released all
-the same. `selfOnly` in `internal/release` lists those files: add one only
-when no caller can use it, since a wrong entry holds a change back from
-every caller. Never create, move or delete a tag by hand.
-`bin/pisati-release -sha <commit> -dry-run` shows what a commit's release
-would be.
+release-please releases ci. On every merge, `self-release.yml` brings one
+release pull request up to date, with the next version and its notes. Once
+a day, `self-release-queue.yml` merges it when it is green, and the next run
+of `self-release.yml` makes the tag and the GitHub Release. No merge
+releases anything by itself, since every release opens a pull request in
+every caller. For an urgent fix, run `self-release-queue` by hand on main.
+
+`docs`, `test`, `refactor`, `build`, `ci` and `chore` make no release, so a
+change that a caller notices must not have one of these types. Never
+create, move or delete a tag by hand, and never change the version or the
+changelog in another pull request.
 
 ## CRITICAL: No AI Attribution in Pull Requests
 
